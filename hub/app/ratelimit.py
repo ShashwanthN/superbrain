@@ -27,6 +27,11 @@ LIMITS: dict[str, tuple[int, int]] = {
     "request_create": (100, DAY),
     "invite_create": (100, DAY),
     "upload": (30, HOUR),
+    "share": (600, HOUR),  # shares and undos; a phone may send a week's queue at once
+    "post_retry": (100, DAY),
+    "server_create": (50, DAY),
+    "job_claim": (1200, HOUR),  # per server, as is the next
+    "job_call": (1200, HOUR),
 }
 
 

@@ -41,6 +41,22 @@ SIGNED_IN = [
     ("GET", f"/groups/{X}/invites"),
     ("DELETE", f"/groups/{X}/invites/{X}"),
     ("POST", "/invites/abc/join"),
+    ("PUT", f"/shares/{X}"),
+    ("DELETE", f"/shares/{X}"),
+    ("DELETE", f"/posts/{X}"),
+    ("POST", f"/posts/{X}/retry"),
+    ("POST", "/changes"),
+    ("POST", "/servers"),
+    ("GET", "/servers"),
+    ("DELETE", f"/servers/{X}"),
+]
+
+# Every route that needs a server key.
+SERVER = [
+    ("POST", "/jobs/claim"),
+    ("POST", f"/jobs/{X}/renew"),
+    ("POST", f"/jobs/{X}/result"),
+    ("POST", f"/jobs/{X}/fail"),
 ]
 
 PUBLIC = {
@@ -81,7 +97,7 @@ def send(actor, method, path, body):
 def test_the_route_lists_cover_every_route(hub):
     """A new route has to be added to these lists."""
     listed = set()
-    for method, path in SIGNED_IN:
+    for method, path in SIGNED_IN + SERVER:
         listed.add((method, "/v1" + path.split("?")[0].replace(X, "{}").replace("/abc/", "/{}/")))
     routes = set()
 
@@ -164,3 +180,49 @@ def test_a_blocked_member_still_sees_the_shared_group(hub):
     expect(owner.put(f"/blocks/{member.id}"), 204)
     expect(member.get(f"/groups/{group}"), 200)
     assert parallel(lambda: member.get(f"/groups/{group}/members"))[0].status_code == 200
+
+
+@pytest.mark.parametrize("method,path", SERVER)
+def test_server_routes_refuse_everyone_else(hub, method, path):
+    person = hub.user()
+    for headers in (
+        {},
+        {"Authorization": "Bearer sbs_wrong"},
+        {"Authorization": "Basic abc"},
+        person.headers,  # a phone key
+    ):
+        response = hub.client.request(method, "/v1" + path, headers=headers, json={})
+        expect(response, 401, "unauthorized")
+
+
+def test_who_may_touch_a_post(hub):
+    owner, sharer, member, outsider = hub.user(), hub.user(), hub.user(), hub.user()
+    group = hub.group(owner, sharer, member)
+    post = hub.share(sharer, group)["posts"][0]["id"]
+    for actor, path in ((outsider, f"/posts/{post}"), (member, f"/posts/{X}"), (member, "/posts/nonsense")):
+        expect(actor.delete(path), 404, "not_found")
+        expect(actor.post(path + "/retry"), 404, "not_found")
+    expect(member.delete(f"/posts/{post}"), 403, "forbidden")
+    expect(member.post(f"/posts/{post}/retry"), 403, "forbidden")  # not failed
+    # A sharer who left has no access left.
+    expect(sharer.delete(f"/groups/{group}/members/{sharer.id}"), 204)
+    expect(sharer.delete(f"/posts/{post}"), 404, "not_found")
+    expect(sharer.post(f"/posts/{post}/retry"), 404, "not_found")
+    expect(owner.delete(f"/posts/{post}"), 204)
+    expect(owner.delete(f"/posts/{post}"), 404, "not_found")
+
+
+def test_a_server_key_opens_nothing_but_jobs(hub):
+    person = hub.user()
+    worker = hub.worker(person)
+    for method, path in SIGNED_IN:
+        response = hub.client.request(method, "/v1" + path, headers=worker.headers)
+        expect(response, 401, "unauthorized")
+
+
+def test_servers_are_their_owners_alone(hub):
+    owner, other = hub.user(), hub.user()
+    worker = hub.worker(owner)
+    assert expect(other.get("/servers"), 200) == {"servers": []}
+    expect(other.delete(f"/servers/{worker.id}"), 404, "not_found")
+    expect(worker.claim(), 204)

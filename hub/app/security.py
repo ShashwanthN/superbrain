@@ -6,6 +6,7 @@ import secrets
 from datetime import UTC, datetime
 
 PHONE_PREFIX = "sbu_"
+SERVER_PREFIX = "sbs_"
 
 
 def now() -> datetime:
@@ -14,6 +15,10 @@ def now() -> datetime:
 
 def new_phone_key() -> str:
     return PHONE_PREFIX + secrets.token_urlsafe(32)
+
+
+def new_server_key() -> str:
+    return SERVER_PREFIX + secrets.token_urlsafe(32)
 
 
 def new_invite_code() -> str:

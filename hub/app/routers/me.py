@@ -7,7 +7,7 @@ from pydantic import BaseModel, Field, StrictBool
 from sqlalchemy import delete, func, select
 from sqlalchemy.exc import IntegrityError
 
-from .. import images, serialize, validate
+from .. import feed, images, serialize, validate
 from ..deps import Db, Phone, limit_uploads, lock_group, lock_user, my_upload
 from ..errors import ApiError, invalid, not_found, unauthorized
 from ..models import (
@@ -18,7 +18,12 @@ from ..models import (
     JoinRequest,
     LoginCode,
     Membership,
+    Post,
+    PostSharer,
     Removal,
+    Server,
+    Share,
+    ShareTarget,
     User,
 )
 
@@ -176,7 +181,32 @@ def export(request: Request, caller: Phone, db: Db):
         .join(Block, Block.blocked_id == User.id)
         .where(Block.blocker_id == me_id)
     ).all()
+    reached: dict = {}
+    for target in db.scalars(select(ShareTarget).where(ShareTarget.user_id == me_id)):
+        reached.setdefault(target.share_id, []).append(str(target.group_id))
+    shares = db.scalars(select(Share).where(Share.user_id == me_id).order_by(Share.created_at))
+    servers = db.scalars(select(Server).where(Server.user_id == me_id).order_by(Server.created_at))
     return {
+        "shares": [
+            {
+                "share_id": str(s.share_id),
+                "url": s.url,
+                "title": s.title,
+                "group_ids": reached.get(s.share_id, []),
+                "created_at": time(s.created_at),
+                "undone_at": time(s.undone_at) if s.undone_at else None,
+            }
+            for s in shares
+        ],
+        "servers": [
+            {
+                "id": str(s.id),
+                "name": s.name,
+                "created_at": time(s.created_at),
+                "last_seen": time(s.last_seen) if s.last_seen else None,
+            }
+            for s in servers
+        ],
         "user": serialize.me(settings, caller.user),
         "devices": _devices(db, caller),
         "groups": groups,
@@ -211,11 +241,17 @@ def delete_account(body: DeleteBody, request: Request, caller: Phone, db: Db):
     )
     if user is None:
         raise unauthorized()
+    # Their groups, and any they left that still show something they shared.
     ids = db.scalars(
         select(Membership.group_id)
         .where(Membership.user_id == me_id)
-        .order_by(Membership.group_id)
+        .union(
+            select(Post.group_id)
+            .join(PostSharer, PostSharer.post_id == Post.id)
+            .where(PostSharer.user_id == me_id)
+        )
     ).all()
+    ids = sorted(ids)
     locked = [group for group in (lock_group(db, i) for i in ids) if group is not None]
     owned = [group for group in locked if group.owner_id == me_id]
     counts = serialize.member_counts(db, [g.id for g in owned])
@@ -227,12 +263,25 @@ def delete_account(body: DeleteBody, request: Request, caller: Phone, db: Db):
             "Hand over or delete your groups first",
             extra={"groups": [{"id": str(g.id), "name": g.name} for g in shared]},
         )
-    photos = [user.photo] + [g.photo for g in owned]
+    files = [user.photo]
     for group in owned:
+        files += feed.clear_group(db, group)
         db.delete(group)
     db.flush()
+    # Their shares go, and with them the posts nobody else shared.
+    for group in locked:
+        if group.owner_id == me_id:
+            continue
+        theirs = db.scalars(
+            select(Post)
+            .join(PostSharer, PostSharer.post_id == Post.id)
+            .where(Post.group_id == group.id, PostSharer.user_id == me_id)
+            .order_by(Post.created_at)
+            .execution_options(populate_existing=True)
+        ).all()
+        files += [feed.remove_sharer(db, group, post, me_id) for post in theirs]
     db.execute(delete(LoginCode).where(LoginCode.email == func.lower(user.email)))
     db.execute(delete(User).where(User.id == me_id))
     db.commit()
-    images.remove(request.app.state.settings.image_dir, *photos)
+    images.remove(request.app.state.settings.image_dir, *files)
     return Response(status_code=204)

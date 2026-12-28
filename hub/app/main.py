@@ -10,7 +10,19 @@ from .config import Settings
 from .db import make_engine
 from .mail import Background, Mailer
 from .middleware import Guard
-from .routers import auth, groups, hub, images, invite_page, joining, me, people
+from .routers import (
+    auth,
+    changes,
+    groups,
+    hub,
+    images,
+    invite_page,
+    joining,
+    me,
+    people,
+    servers,
+    sharing,
+)
 
 
 def create_app(settings: Settings | None = None) -> FastAPI:
@@ -47,7 +59,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     app.add_middleware(Guard)
 
     # One router per area of API.md.
-    for module in (hub, auth, me, people, groups, joining, images):
+    for module in (hub, auth, me, people, groups, joining, sharing, changes, servers, images):
         app.include_router(module.router, prefix="/v1")
     app.include_router(invite_page.router)  # /i/{code} is not under /v1
     return app

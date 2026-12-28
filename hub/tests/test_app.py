@@ -4,13 +4,14 @@ import logging
 import os
 import subprocess
 import sys
+import uuid
 
 import pytest
 from alembic import command
 from alembic.autogenerate import compare_metadata
 from alembic.migration import MigrationContext
 from conftest import ROOT, alembic_config, expect, new_database
-from sqlalchemy import create_engine, inspect
+from sqlalchemy import create_engine, inspect, text
 
 from app import serialize
 from app.config import Settings, SettingsError
@@ -155,11 +156,46 @@ def test_migrations_run_from_empty_and_match_the_models(postgres):
         assert checks == {
             "ck_users_handle_format", "ck_users_public_has_handle",
             "ck_blocks_not_self", "ck_requests_status",
+            "ck_posts_status", "ck_posts_content_type",
         }
         owner = [f for f in inspector.get_foreign_keys("groups") if f["name"] == "fk_groups_owner_is_member"]
         assert owner[0]["options"] == {"deferrable": True, "initially": "DEFERRED"}
     command.downgrade(config, "base")
     with engine.connect() as connection:
         assert inspect(connection).get_table_names() == ["alembic_version"]
+    command.upgrade(config, "head")
+    engine.dispose()
+
+
+def test_0002_upgrades_a_hub_that_has_data(postgres):
+    url = new_database(postgres)
+    config = alembic_config(url)
+    engine = create_engine(sqlalchemy_url(url))
+    command.upgrade(config, "0001")
+    with engine.begin() as connection:
+        connection.execute(
+            text(
+                "INSERT INTO users (id, email, name, is_public, created_at) "
+                "VALUES (:u, 'a@example.com', 'A', false, now())"
+            ),
+            {"u": uuid.UUID(int=1)},
+        )
+        connection.execute(
+            text("INSERT INTO groups (id, name, owner_id, created_at) VALUES (:g, 'Old', :u, now())"),
+            {"g": uuid.UUID(int=2), "u": uuid.UUID(int=1)},
+        )
+        connection.execute(
+            text("INSERT INTO memberships (group_id, user_id, joined_at) VALUES (:g, :u, now())"),
+            {"g": uuid.UUID(int=2), "u": uuid.UUID(int=1)},
+        )
+    command.upgrade(config, "head")
+    with engine.connect() as connection:
+        assert connection.execute(text("SELECT name, change_seq FROM groups")).all() == [("Old", 0)]
+        context = MigrationContext.configure(connection, opts={"compare_type": True})
+        assert compare_metadata(context, Base.metadata) == []
+    command.downgrade(config, "0001")
+    with engine.connect() as connection:
+        assert "posts" not in inspect(connection).get_table_names()
+        assert connection.execute(text("SELECT name FROM groups")).all() == [("Old",)]
     command.upgrade(config, "head")
     engine.dispose()

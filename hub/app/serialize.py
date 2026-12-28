@@ -7,7 +7,7 @@ from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
 from .config import Settings
-from .models import Group, JoinRequest, Membership, User
+from .models import Group, JoinRequest, Membership, Post, PostSharer, User
 
 
 def time(value: datetime) -> str:
@@ -90,4 +90,39 @@ def requests(db: Session, settings: Settings, rows: list[JoinRequest]) -> list[d
             "expires_at": time(r.expires_at),
         }
         for r in rows
+    ]
+
+
+def posts(db: Session, settings: Settings, rows: list[Post]) -> list[dict]:
+    shared = db.scalars(
+        select(PostSharer)
+        .where(PostSharer.post_id.in_([p.id for p in rows]))
+        .order_by(PostSharer.shared_at, PostSharer.user_id)
+        .execution_options(populate_existing=True)
+    ).all()
+    users = users_by_id(db, [s.user_id for s in shared])
+    sharers: dict[uuid.UUID, list[dict]] = {}
+    for s in shared:
+        sharers.setdefault(s.post_id, []).append(
+            {"person": person(settings, users[s.user_id]), "shared_at": time(s.shared_at)}
+        )
+    return [
+        {
+            "id": str(p.id),
+            "group_id": str(p.group_id),
+            "link_id": p.link_id,
+            "url": p.url,
+            "title": p.title,
+            "summary": p.summary,
+            "tags": list(p.tags),
+            "category": p.category,
+            "content_type": p.content_type,
+            "thumbnail_url": image_url(settings, p.thumbnail),
+            "status": p.status,
+            "analysed_by": p.analysed_by,
+            "sharers": sharers.get(p.id, []),
+            "created_at": time(p.created_at),
+            "updated_at": time(p.updated_at),
+        }
+        for p in rows
     ]

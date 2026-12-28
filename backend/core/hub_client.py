@@ -100,6 +100,10 @@ class _LeaseLost(Exception):
     pass
 
 
+class _Refused(Exception):
+    pass
+
+
 class _SlowDown(Exception):
     pass
 
@@ -200,6 +204,8 @@ class HubClient:
             raise _Revoked()
         if code in (404, 409) and path != "/jobs/claim":
             raise _LeaseLost()
+        if code == 422 and path.endswith("/result"):
+            raise _Refused()
         if code == 429:
             wait = response.headers.get("Retry-After", "")
             raise _SlowDown(min(int(wait), BACKOFF_MAX) if wait.isdigit() else BACKOFF_BASE)
@@ -249,6 +255,9 @@ class HubClient:
                         await self._request(http, link, f"/jobs/{job_id}/renew")
                         self.db.update_hub_job(origin, job_id, deadline=time.time() + LEASE_SECONDS)
                         unverified.discard(job_id)
+        except _Refused:  # sending it again can't help
+            self.db.update_hub_job(origin, job_id, retry=0, retry_after=0,
+                                   fail_reason="The hub refused the result")
         except _LeaseLost:
             # The analysis is kept, so a later attempt is instant
             logger.warning("Hub job %s: lease lost", job_id)
@@ -285,7 +294,7 @@ class HubClient:
     async def _deliver(self, http, link, job, content):
         thumbnail = await asyncio.to_thread(
             make_thumbnail, content.pop("thumbnail"), self.static_dir)
-        result = {"link_id": job["shortcode"], **content}
+        result = {"link_id": job["shortcode"], "url": job["url"], **content}
         # A part without a file name is a form field, and keeps the body multipart
         parts = [("result", (None, json.dumps(result)))]
         if thumbnail:

@@ -113,11 +113,13 @@ At most 100 members per group and 50 groups per person (409 `group_full`, 409 `t
 | Route | Notes |
 |---|---|
 | `PUT /shares/{share_id}` `{url, title?, group_ids: [1 or 2]}` | 200 `{posts: [Post], skipped: [group_id]}` |
-| `DELETE /shares/{share_id}` | 204, always. Undo |
+| `DELETE /shares/{share_id}` | 204, whatever its state. Undo |
 | `DELETE /posts/{id}` | 204. The owner removes the post. A sharer removes their own share, and the post goes when nobody is left. Others: 403 |
-| `POST /posts/{id}/retry` | `Post`. Any member, only when `failed` |
+| `POST /posts/{id}/retry` | `Post`. Any member, only when `failed` (403 otherwise) |
 
 - The phone makes `share_id`. Sending the same one again gives the same result and changes nothing.
+- Refused with `link_not_allowed`, besides private addresses: Instagram pages that aren't a post or reel, and anything that isn't a web link.
+- A post stays, with the name, when someone who shared it leaves the group. Deleting an account takes its shares along.
 - An undo can arrive before its share. The hub remembers it, and the share then does nothing (200, `posts: []`).
 - Groups you're no longer in are listed in `skipped`; the rest still go through. A share that only has skipped groups is still 200, so the phone stops retrying.
 - `link_id` follows `validate_link` in `backend/core/link_checker.py`, without opening short links. `shared/link_ids.json` holds the examples all three programs are tested against.
@@ -130,6 +132,7 @@ At most 100 members per group and 50 groups per person (409 `group_full`, 409 `t
 
 ```
 {groups: [Group],                          every group you're in
+ reset: [group_id],                        delete your posts of these groups first
  posts: [Post],                            new or changed
  deleted: [{group_id, post_id}],
  cursors: {group_id: number},              send these next time
@@ -137,7 +140,8 @@ At most 100 members per group and 50 groups per person (409 `group_full`, 409 `t
  incoming_requests: number}
 ```
 
-- A group missing from `cursors` starts from the beginning. At most 200 posts per reply.
+- A group missing from `cursors` starts from the beginning. So when the phone drops a group, it drops its cursor too.
+- `reset` lists groups whose cursor the hub didn't know, which happens after its database was restored. At most 200 posts per reply.
 - The phone deletes local groups that aren't in `groups`.
 - Every change to a group's posts raises that group's counter in the same transaction, so none can be missed.
 
@@ -145,16 +149,16 @@ At most 100 members per group and 50 groups per person (409 `group_full`, 409 `t
 
 | Route | Key | Notes |
 |---|---|---|
-| `POST /servers` `{name}` | Phone | 201 `{id, name, key}`. The key is only shown here |
+| `POST /servers` `{name}` | Phone | 201 `{id, name, key}`. The key is only shown here. 10 at most: 409 `too_many_servers` |
 | `GET /servers`, `DELETE /servers/{id}` | Phone | `{servers: [{id, name, last_seen}]}`; 204 |
 | `POST /jobs/claim` `{wait: 0 to 25}` | Server | 200 `{id, url, link_id, attempt, lease_until}`, or 204 after `wait` seconds with no work |
 | `POST /jobs/{id}/renew` | Server | `{lease_until}`; 409 `lease_lost` |
-| `POST /jobs/{id}/result` | Server | Multipart: `result`, JSON `{link_id, title, summary, tags, category, content_type}`, and an optional `thumbnail` file. 204; 409 `lease_lost` |
+| `POST /jobs/{id}/result` | Server | Multipart: `result`, JSON `{link_id, url, title, summary, tags, category, content_type}`, and an optional `thumbnail` file. 204; 409 `lease_lost` |
 | `POST /jobs/{id}/fail` `{reason, retry: bool, retry_after?}` | Server | 204; 409 `lease_lost`. The job isn't handed out again for `retry_after` seconds (0 by default, 86400 at most) |
 
 - A server gets jobs for posts its owner has shared. It sees nothing else.
 - A lease lasts 15 minutes. After 3 attempts, or `retry: false`, the post is `failed`.
-- If the result's `link_id` differs (a short link), the post takes the new one. If the group already has that link, the two posts merge.
+- `url` in a result is the address the server ended up at. If the result's `link_id` differs from the job's (a short link), the hub works the ID out from `url` itself and refuses one that doesn't match (422). The post then takes the new ID and address. If the group already has that link, the two posts merge.
 - In a result, `result` is a plain form field and only `thumbnail` is a file. The hub cuts text that is too long: title 300, summary 20,000, 30 tags of 60, category 60.
 - `analysed_by` is the server's name.
 

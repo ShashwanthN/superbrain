@@ -6,7 +6,17 @@ from sqlalchemy import delete, func, select, update
 from sqlalchemy.orm import Session
 
 from .errors import ApiError
-from .models import Block, Group, Invite, JoinRequest, Membership, Removal
+from .feed import release_leases
+from .models import (
+    Block,
+    Group,
+    Invite,
+    JoinRequest,
+    Membership,
+    Post,
+    PostSharer,
+    Removal,
+)
 from .security import now
 
 MAX_MEMBERS = 100
@@ -53,7 +63,17 @@ def add_member(db: Session, group: Group, user_id: uuid.UUID) -> None:
 
 
 def remove_member(db: Session, group: Group, user_id: uuid.UUID, by_owner: bool) -> None:
-    """Their invites and unanswered requests for this group end with them."""
+    """Their invites, unanswered requests and jobs for this group end with them.
+
+    What they shared stays, under their name.
+    """
+    release_leases(
+        db,
+        user_id,
+        select(PostSharer.post_id)
+        .join(Post, Post.id == PostSharer.post_id)
+        .where(Post.group_id == group.id, PostSharer.user_id == user_id),
+    )
     db.execute(delete(Invite).where(Invite.group_id == group.id, Invite.creator_id == user_id))
     close_requests(
         db,

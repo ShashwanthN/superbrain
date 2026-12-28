@@ -1,6 +1,7 @@
 """A private throwaway Postgres, and a real hub server talking to it."""
 
 import io
+import json
 import os
 import shutil
 import subprocess
@@ -19,6 +20,7 @@ from PIL import Image
 from sqlalchemy import create_engine, text
 from sqlalchemy.orm import Session
 
+from app import links
 from app.config import Settings
 from app.main import create_app
 from app.models import Base, Device, Group, Membership, User
@@ -165,6 +167,45 @@ class Actor:
         return self.request("DELETE", path, **kwargs)
 
 
+class Worker:
+    """A linked server."""
+
+    def __init__(self, client: httpx.Client, reply: dict):
+        self.client = client
+        self.id = reply["id"]
+        self.key = reply["key"]
+        self.headers = {"Authorization": f"Bearer {reply['key']}"}
+
+    def post(self, path, **kwargs):
+        return self.client.post("/v1" + path, headers=self.headers, **kwargs)
+
+    def claim(self, wait: float = 0):
+        return self.post("/jobs/claim", json={"wait": wait})
+
+    def job(self) -> dict:
+        return expect(self.claim(), 200)
+
+    def renew(self, job: dict):
+        return self.post(f"/jobs/{job['id']}/renew")
+
+    def fail(self, job: dict, retry: bool = True, **extra):
+        return self.post(f"/jobs/{job['id']}/fail", json={"reason": "no luck", "retry": retry} | extra)
+
+    def result(self, job: dict, thumbnail: bytes | None = None, **fields):
+        result = {
+            "link_id": job["link_id"],
+            "title": "A title",
+            "summary": "A summary",
+            "tags": ["one"],
+            "category": "cooking",
+            "content_type": links.kind(job["link_id"]),
+        } | fields
+        files = {"result": (None, json.dumps(result))}
+        if thumbnail is not None:
+            files["thumbnail"] = ("t.png", thumbnail, "image/png")
+        return self.post(f"/jobs/{job['id']}/result", files=files)
+
+
 class Hub:
     def __init__(self, server: Server):
         self.server = server
@@ -216,6 +257,19 @@ class Hub:
         for member in members:
             self.add(group_id, member)
         return group_id
+
+    def worker(self, owner: Actor, name: str = "Home server") -> Worker:
+        return Worker(self.client, expect(owner.post("/servers", {"name": name}), 201))
+
+    def share(self, actor: Actor, *group_ids: str, url: str = "https://example.com/a", share_id=None, **extra):
+        body = {"url": url, "group_ids": list(group_ids)} | extra
+        return expect(actor.put(f"/shares/{share_id or uuid.uuid4()}", json=body), 200)
+
+    def changes(self, actor: Actor, cursors: dict | None = None) -> dict:
+        return expect(actor.post("/changes", {"cursors": cursors or {}}), 200)
+
+    def posts(self, actor: Actor) -> list[dict]:
+        return self.changes(actor)["posts"]
 
     def add(self, group_id: str, member: Actor):
         with self.db() as db:
@@ -280,6 +334,8 @@ def empty_database(server: Server):
 def hub(shared_server):
     shared_server.app.state.background.drain()
     empty_database(shared_server)
+    for old in shared_server.app.state.settings.image_dir.iterdir():
+        old.unlink()
     shared_server.outbox.sent.clear()
     return Hub(shared_server)
 

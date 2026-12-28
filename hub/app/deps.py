@@ -1,5 +1,6 @@
 """Who is calling, and whether they are in the group they're asking about."""
 
+import uuid
 from dataclasses import dataclass
 from datetime import timedelta
 from typing import Annotated
@@ -10,9 +11,9 @@ from sqlalchemy.orm import Session
 
 from . import images, ratelimit, validate
 from .db import get_db
-from .errors import forbidden, invalid, not_found, unauthorized
-from .models import Device, Group, Membership, User
-from .security import PHONE_PREFIX, now, token_hash
+from .errors import ApiError, forbidden, invalid, not_found, unauthorized
+from .models import Device, Group, Membership, Post, Server, User
+from .security import PHONE_PREFIX, SERVER_PREFIX, now, token_hash
 
 Db = Annotated[Session, Depends(get_db)]
 
@@ -23,11 +24,17 @@ class Caller:
     device: Device
 
 
+def _bearer(request: Request, prefix: str) -> str:
+    """The key, if it is of the kind this route takes."""
+    scheme, _, key = request.headers.get("authorization", "").partition(" ")
+    if scheme.lower() != "bearer" or not key.startswith(prefix) or len(key) > 200:
+        raise unauthorized()
+    return key
+
+
 def phone_caller(request: Request, db: Db) -> Caller:
     """A phone key. Server keys (sbs_) are refused here."""
-    scheme, _, key = request.headers.get("authorization", "").partition(" ")
-    if scheme.lower() != "bearer" or not key.startswith(PHONE_PREFIX) or len(key) > 200:
-        raise unauthorized()
+    key = _bearer(request, PHONE_PREFIX)
     row = db.execute(
         select(User, Device)
         .join(Device, Device.user_id == User.id)
@@ -45,6 +52,22 @@ def phone_caller(request: Request, db: Db) -> Caller:
 
 
 Phone = Annotated[Caller, Depends(phone_caller)]
+
+
+def server_caller(request: Request, db: Db) -> Server:
+    """A server key. Phone keys (sbu_) are refused here."""
+    key = _bearer(request, SERVER_PREFIX)
+    server = db.scalar(select(Server).where(Server.key_hash == token_hash(key)))
+    if server is None:
+        raise unauthorized()
+    at = now()
+    if server.last_seen is None or at - server.last_seen > timedelta(minutes=1):
+        db.execute(update(Server).where(Server.id == server.id).values(last_seen=at))
+    db.commit()
+    return server
+
+
+ServerKey = Annotated[Server, Depends(server_caller)]
 
 
 def lock_user(db: Session, user_id) -> User | None:
@@ -101,6 +124,14 @@ def _check(db: Session, caller: Caller, group_id, owner_only: bool, lock: bool) 
     return group
 
 
+def member_group(db: Session, caller: Caller, group_id, lock: bool = False) -> Group | None:
+    """The same check, for routes that pass over groups you can't see."""
+    try:
+        return _check(db, caller, group_id, False, lock)
+    except ApiError:
+        return None
+
+
 def group_member(group_id: str, caller: Phone, db: Db) -> GroupAccess:
     group = _check(db, caller, validate.path_id(group_id), False, lock=False)
     return GroupAccess(db, caller, group, False)
@@ -111,6 +142,29 @@ def group_owner(group_id: str, caller: Phone, db: Db) -> GroupAccess:
     return GroupAccess(db, caller, group, True)
 
 
+@dataclass
+class PostAccess(GroupAccess):
+    post_id: uuid.UUID | None = None
+
+    def lock_post(self) -> Post:
+        """Lock the group, check again, and read the post as it is now."""
+        self.lock()
+        post = self.db.get(Post, self.post_id, populate_existing=True)
+        if post is None:
+            raise not_found()
+        return post
+
+
+def post_member(post_id: str, caller: Phone, db: Db) -> PostAccess:
+    wanted = validate.path_id(post_id)
+    group_id = db.scalar(select(Post.group_id).where(Post.id == wanted))
+    if group_id is None:
+        raise not_found()
+    group = _check(db, caller, group_id, False, lock=False)
+    return PostAccess(db, caller, group, False, wanted)
+
+
+PostMember = Annotated[PostAccess, Depends(post_member)]
 Member = Annotated[GroupAccess, Depends(group_member)]
 Owner = Annotated[GroupAccess, Depends(group_owner)]
 

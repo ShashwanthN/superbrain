@@ -22,6 +22,8 @@ def main() -> None:
         # Paths can hold invite codes.
         access_log=False,
         server_header=False,
+        # Ends long polls in time for a container's 10-second stop.
+        timeout_graceful_shutdown=6,
     )
 
 

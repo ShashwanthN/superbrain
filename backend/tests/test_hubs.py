@@ -33,7 +33,7 @@ from core import hub_client  # noqa: E402
 from tests.test_save_queue import CODE, OTHER, OTHER_URL, URL, client, db  # noqa: E402,F401
 
 KEY = "sbs_secret-server-key-123"
-FIELDS = {"link_id", "title", "summary", "tags", "category", "content_type"}
+FIELDS = {"link_id", "url", "title", "summary", "tags", "category", "content_type"}
 SECRET = "PRIVATE-TRANSCRIPT"
 
 
@@ -72,6 +72,7 @@ class FakeHub:
         self.revoked = False
         self.redirect_to = None
         self.broken_results = False
+        self.refuse_results = False
         self.images = {}
         self.port = port
         self.server = None
@@ -130,6 +131,8 @@ class FakeHub:
                 if action == "fail":
                     hub.fails.append((job_id, json.loads(body)))
                     return self.reply(204)
+                if hub.refuse_results:
+                    return self.reply(422, {"error": {"code": "invalid", "message": "No"}})
                 if hub.broken_results:
                     return self.reply(500)
                 message = BytesParser(policy=email_policy).parsebytes(
@@ -361,8 +364,8 @@ def test_job_sends_exactly_the_contract_fields(client, db, hub, analyzer, worker
 
     (job_id, result, thumbnail), = hub.results
     assert job_id == "job-1"
-    assert result == {"link_id": CODE, "title": "AI title", "summary": "AI summary",
-                      "tags": ["#tag"], "category": "food", "content_type": "instagram"}
+    assert result == {"link_id": CODE, "url": URL, "title": "AI title",
+                      "summary": "AI summary", "tags": ["#tag"], "category": "food", "content_type": "instagram"}
     image = Image.open(io.BytesIO(thumbnail))
     assert image.format == "JPEG" and image.size == (640, 427)
     sent = b"".join(r[3] for r in hub.requests)
@@ -613,6 +616,17 @@ def test_personal_save_runs_before_a_waiting_hub_job(client, db, analyzer):
 
 # ── Edited posts ───────────────────────────────────────────────────────────
 
+def test_a_refused_result_is_not_sent_again(client, db, hub, analyzer, worker, start_client):
+    hub.refuse_results = True
+    link(client, hub)
+    hub.add_job()
+    start_client()
+    wait_until(lambda: hub.fails and not jobs(db))
+
+    assert hub.fails[0][0] == "job-1" and hub.fails[0][1]["retry"] is False
+    assert len(hub.paths("/result")) == 1
+
+
 def test_edited_post_sends_what_the_ai_wrote(client, db, hub, analyzer, worker, start_client):
     save(db)
     for update in ({"title": "Mine", "summary": "my private notes"},
@@ -624,7 +638,7 @@ def test_edited_post_sends_what_the_ai_wrote(client, db, hub, analyzer, worker, 
     wait_until(lambda: hub.results)
 
     assert hub.results[0][1] == {
-        "link_id": CODE, "title": "AI title", "summary": "AI summary", "tags": ["#tag"],
+        "link_id": CODE, "url": URL, "title": "AI title", "summary": "AI summary", "tags": ["#tag"],
         "category": "food", "content_type": "instagram"}
     assert analyzer.launches == []
     assert db.check_cache(CODE)["summary"] == "my private notes"

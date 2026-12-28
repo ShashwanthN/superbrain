@@ -1,8 +1,11 @@
 # SuperBrain hub
 
 The central service for Groups: accounts, public profiles, groups, join requests,
-invite links and their photos. The contract is [API.md](API.md). Sharing, changes
-and servers are not built yet. Python 3.12, FastAPI and Postgres.
+invite links, the links shared into groups, and the jobs that linked SuperBrain
+servers do to summarise them. The contract is [API.md](API.md). Python 3.12,
+FastAPI and Postgres.
+
+To host one with Docker Compose, follow [DEPLOY.md](DEPLOY.md).
 
 ## Run it locally
 
@@ -78,3 +81,23 @@ All come from environment variables; see [.env.example](.env.example).
 | Handle searches | 60 a minute per person |
 | Join requests, invite links | 100 a day each per person |
 | Photo uploads | 30 an hour per person |
+| Shares and undos | 600 an hour per person |
+| Retrying a failed post | 100 a day per person |
+| Servers | 10 per person; 50 links a day |
+| Job claims | 1200 an hour per server |
+| Job renewals, results and failures | 1200 an hour per server |
+
+## How sharing behaves
+
+- The hub never opens a shared link or looks its host up. [app/links.py](app/links.py)
+  repeats the ID rules of the server's `validate_link`; `shared/link_ids.json`
+  tests both.
+- A post stays, with the sharer's name, when they leave or are removed. Deleting an
+  account removes their shares, and the posts nobody else shared.
+- A job goes only to servers of people who shared the post and are still in the
+  group. A lease that runs out needs no background worker: the job is free again,
+  and after the third one the post is marked failed when changes are next read.
+- Each group's change counter follows the clock in milliseconds. After a database
+  restore, new changes still reach phones, and a phone whose cursor is ahead of the
+  hub starts that group again. Posts lost in the restore stay on phones that had
+  them.

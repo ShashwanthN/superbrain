@@ -14,6 +14,8 @@ log = logging.getLogger("hub")
 SMALL_BODY = 64 * 1024
 # Routes that take a file, with room for the multipart wrapping.
 UPLOADS = re.compile(r"/v1/(me|groups/[^/]+)/photo")
+# A job's result also carries a summary of up to 20,000 characters.
+RESULTS = re.compile(r"/v1/jobs/[^/]+/result")
 
 
 class Guard:
@@ -36,7 +38,11 @@ class Guard:
                 headers.setdefault("Referrer-Policy", "no-referrer")
             await send(message)
 
-        limit = MAX_BYTES + SMALL_BODY if UPLOADS.fullmatch(scope["path"]) else SMALL_BODY
+        limit = SMALL_BODY
+        if UPLOADS.fullmatch(scope["path"]):
+            limit = MAX_BYTES + SMALL_BODY
+        elif RESULTS.fullmatch(scope["path"]):
+            limit = MAX_BYTES + 8 * SMALL_BODY
         body = await _read(scope, receive, limit)
         if body is None:
             response = error_response(422, "invalid", "The request is too large")

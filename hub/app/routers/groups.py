@@ -7,7 +7,7 @@ from fastapi import APIRouter, Depends, Request, Response
 from pydantic import BaseModel, Field
 from sqlalchemy import select
 
-from .. import images, membership, serialize, validate
+from .. import feed, images, membership, serialize, validate
 from ..deps import (
     Db,
     Member,
@@ -103,10 +103,10 @@ def delete_photo(request: Request, access: Owner):
 @router.delete("/groups/{group_id}", status_code=204)
 def delete(request: Request, access: Owner, db: Db):
     group = access.lock()
-    photo = group.photo
+    files = feed.clear_group(db, group)
     db.delete(group)
     db.commit()
-    images.remove(request.app.state.settings.image_dir, photo)
+    images.remove(request.app.state.settings.image_dir, *files)
     return Response(status_code=204)
 
 

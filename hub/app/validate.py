@@ -34,3 +34,15 @@ def email(value: str) -> str:
     if len(value) > 254 or not _EMAIL.fullmatch(value):
         raise invalid("That isn't an email address")
     return value
+
+
+def cleaned(value: str | None, limit: int, *, lines: bool = False) -> str | None:
+    """Text the hub passes on: control characters dropped, cut to `limit`, or None."""
+    if value is None:
+        return None
+    if not lines:
+        value = " ".join(value.split())
+    kept = "".join(
+        c for c in value if c in "\n\t" or unicodedata.category(c) not in ("Cc", "Cs")
+    )
+    return kept.strip()[:limit].strip() or None
