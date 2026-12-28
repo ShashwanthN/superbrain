@@ -42,6 +42,9 @@ const InviteJoinScreen = ({ navigation, route }: Props) => {
   const [alreadyMember, setAlreadyMember] = useState(false);
   // New addresses a link has for a group of this person that can't be reached
   const [moved, setMoved] = useState<{ group: LocalGroupRecord; hosts: HostRef[] } | null>(null);
+  /** Name of the group this link would find at other servers than the ones we know */
+  const [replacing, setReplacing] = useState<string | null>(null);
+  const [askReplace, setAskReplace] = useState(false);
 
   const [loading, setLoading] = useState(false);
   const [joining, setJoining] = useState(false);
@@ -108,6 +111,7 @@ const InviteJoinScreen = ({ navigation, route }: Props) => {
     }
     // When none of the hosts we know answers any more, a new invite is a way back in
     const wayBack = existing?.unreachable && !existing.hosts.some(h => hosts.some(n => n.id === h.id));
+    setReplacing(wayBack && existing ? existing.name : null);
     if (existing && !wayBack) {
       setAlreadyMember(true);
       if (existing.unreachable && mergeHostsFromInvite(existing.hosts, hosts).changed) {
@@ -146,8 +150,12 @@ const InviteJoinScreen = ({ navigation, route }: Props) => {
     }
   }, [route.params?.rawLink]);
 
-  const handleConfirmJoin = async () => {
+  const handleConfirmJoin = async (sure = false) => {
     if (busyRef.current || !parsed || !preview) return;
+    if (replacing && !sure) {
+      setAskReplace(true);
+      return;
+    }
 
     if (!(await groupsService.isReady())) {
       navigation.navigate('Profile', {
@@ -323,7 +331,7 @@ const InviteJoinScreen = ({ navigation, route }: Props) => {
 
             <TouchableOpacity
               style={[styles.primaryButton, { marginTop: 18 }, joining && styles.buttonDisabled]}
-              onPress={handleConfirmJoin}
+              onPress={() => handleConfirmJoin()}
               disabled={joining}
               accessibilityRole="button"
             >
@@ -353,6 +361,19 @@ const InviteJoinScreen = ({ navigation, route }: Props) => {
         icon="swap-horizontal-outline"
         onCancel={() => closeMoved(false)}
         onConfirm={() => closeMoved(true)}
+      />
+
+      <ConfirmDialog
+        visible={askReplace}
+        title="Use different servers?"
+        message={`You’re already in “${replacing}”, but none of its servers answers. This link leads to others:\n\n${parsed?.payload.h.map(([, address]) => address).join('\n') ?? ''}\n\nWhat you share will be sent there, so only accept a link from someone you trust.`}
+        confirmText="Use them"
+        icon="swap-horizontal-outline"
+        onCancel={() => setAskReplace(false)}
+        onConfirm={() => {
+          setAskReplace(false);
+          handleConfirmJoin(true);
+        }}
       />
 
       <CustomToast

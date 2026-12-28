@@ -434,7 +434,7 @@ const ProfileScreen = ({ navigation, route }: Props) => {
             <Text style={styles.sectionTitle}>Recovery code</Text>
             <View style={styles.card}>
               <Text style={styles.cardDescription}>
-                Whoever has this code can act as you, and without it a new phone needs a new invite. The addresses after the @ help a new phone find your groups.
+                Whoever has this code can act as you, and without it a new phone needs a new invite.{recoveryCode?.includes('@') ? ' The addresses after the @ help a new phone find your groups.' : ''}
               </Text>
 
               {showRecoveryCode && recoveryCode && (

@@ -16,7 +16,7 @@ from fastapi import APIRouter, Depends, Request
 from fastapi.responses import HTMLResponse, JSONResponse, Response
 
 from groups import images, net, records
-from groups.store import GroupError, Refused
+from groups.store import MAX_MEMBERS, GroupError, Refused
 
 logger = logging.getLogger(__name__)
 
@@ -25,6 +25,7 @@ SYNC_BODY = 128 * 1024
 RECORDS_BODY = 4 * 1024 * 1024
 BODY_TIME = 60          # seconds for a whole body to arrive
 LARGE_BODIES = 16       # read at the same time, and only from people and hosts we know
+LARGE_EACH = 3          # of those, for one key: until the body is here, anyone can claim it
 CLOCK_SLACK = 5 * 60 * 1000
 MAX_WAIT = 25
 POLL = 0.3
@@ -64,7 +65,7 @@ class Signatures:
     def __init__(self, app, hosting):
         self.app = app
         self.hosting = hosting  # called for the current one
-        self._large = 0
+        self._large = {}  # key -> how many large bodies of theirs are being read
 
     async def __call__(self, scope, receive, send):
         path = scope.get("path", "")
@@ -129,13 +130,15 @@ class Signatures:
         if limit == SMALL_BODY or (length.isdigit() and int(length) <= SMALL_BODY):
             data = await self._read(receive, min(limit, SMALL_BODY))
         else:
-            if self._large >= LARGE_BODIES:
+            if sum(self._large.values()) >= LARGE_BODIES or self._large.get(key, 0) >= LARGE_EACH:
                 raise GroupError(429, "slow_down", "Busy, try again shortly", {"Retry-After": "5"})
-            self._large += 1
+            self._large[key] = self._large.get(key, 0) + 1
             try:
                 data = await self._read(receive, limit)
             finally:
-                self._large -= 1
+                self._large[key] -= 1
+                if not self._large[key]:
+                    del self._large[key]
 
         if claimed:
             target = scope.get("raw_path", path.encode()).decode("latin-1").split("?")[0]
@@ -179,6 +182,8 @@ class Signatures:
             raise _invalid("The request took too long to arrive") from None
 
     def _known(self, key) -> bool:
+        if key == self.hosting().config.id:
+            return False  # everyone can look it up, and it never asks itself
         store = self.hosting().store
         for gid in store.groups():
             m = store.membership(gid)
@@ -307,13 +312,21 @@ def post_records(request: Request, key: str = Depends(signer), data: bytes = Dep
 
     def introduced(gid):
         """
-        Whether a member we know says that this server hosts the group. Their
-        own join doesn't count if it comes along: joins are only checked against
-        the clock when a phone sends them.
+        Whether a member we know says that this server hosts the group. If their
+        join comes along, its invite has to work right now, as when a phone
+        sends it: the rules only go by the join's own time.
         """
         m = store.membership(gid)
-        return bool(m) and any(r.group == gid and r.kind == "host" and r.d["server"] == key
-                               and r.author in m.members for _, r in found)
+        if not m:
+            return False
+        now = records.now_ms()
+        usable = {i.d["key"] for i in m.invites if i.d["expires"] + records.FUTURE >= now}
+        known = set(m.members)
+        if len(known) < MAX_MEMBERS:
+            known |= {r.author for _, r in found
+                      if r.group == gid and r.kind == "join" and r.d["key"] in usable}
+        return any(r.group == gid and r.kind == "host" and r.d["server"] == key
+                   and r.author in known for _, r in found)
 
     groups = {r.group for _, r in found}
     is_host = any(key in hosts(gid) for gid in groups) or any(

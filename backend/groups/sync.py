@@ -131,7 +131,7 @@ class Hosting:
         # Ahead of the rest and by itself, since a new host isn't known to be one
         # and gets no room for more. Not when leaving: that would follow the
         # record that says we stopped.
-        mine = [] if leaving else self.store.own_host_records(gid, self.config.id)[-10:]
+        mine = [] if leaving else self.store.introduction(gid, self.config.id)
         while True:
             wires, last, more = self.store.records_after(
                 gid, after, BATCH, BATCH_BYTES, only=None if everything else self.config.id,

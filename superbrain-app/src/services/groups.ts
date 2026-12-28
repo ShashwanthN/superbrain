@@ -242,14 +242,15 @@ class GroupsService {
 
   /**
    * The recovery code, followed by up to 3 addresses that together know as many
-   * of the person's groups as possible.
+   * of the person's groups as possible. Those on a home network only work there, so they
+   * come after equally good ones.
    */
   public async getRecoveryCode(): Promise<string> {
     const code = await nativeOutbox.getRecoveryCode();
     const known = new Map<string, Set<string>>();
     for (const group of await localDb.getGroups()) {
       for (const { address } of group.hosts) {
-        if (!address || isLocalOrPrivateAddress(address)) continue;
+        if (!address) continue;
         known.set(address, (known.get(address) ?? new Set()).add(group.id));
       }
     }
@@ -257,7 +258,10 @@ class GroupsService {
     const covered = new Set<string>();
     while (chosen.length < 3) {
       const gain = (ids: Set<string>) => [...ids].filter(id => !covered.has(id)).length;
-      const best = [...known.entries()].sort((a, b) => gain(b[1]) - gain(a[1]))[0];
+      const local = (address: string) => Number(isLocalOrPrivateAddress(address));
+      const best = [...known.entries()].sort(
+        (a, b) => gain(b[1]) - gain(a[1]) || local(a[0]) - local(b[0]),
+      )[0];
       if (!best || gain(best[1]) === 0) break;
       chosen.push(best[0]);
       best[1].forEach(id => covered.add(id));
@@ -686,9 +690,16 @@ class GroupsService {
     deleted?: boolean;
     removeMemberId?: string;
   }): Promise<Group> {
+    // Someone's own server isn't asked to pass on that they were removed
+    const hostsLeft = params.removeMemberId
+      ? params.group.hosts.filter(h => h.person !== params.removeMemberId)
+      : params.group.hosts;
+    if (hostsLeft.length === 0) {
+      throw new Error('Only their server hosts this group. Let someone else host it first.');
+    }
     const charterData = buildNextCharter(params);
     const rec = await groupApi.signCharter(params.group.id, charterData);
-    const hosts = await this.getOrderedHosts(params.group);
+    const hosts = await this.getOrderedHosts({ ...params.group, hosts: hostsLeft });
     const { hostId } = await groupApi.sendRecords(hosts, [rec]);
     await localDb.setGroupLastWorkingHost(params.group.id, hostId);
 
@@ -708,6 +719,7 @@ class GroupsService {
       members: params.removeMemberId
         ? params.group.members.filter(m => m.id !== params.removeMemberId)
         : params.group.members,
+      hosts: hostsLeft,
       invites: params.removeMemberId ? [] : params.group.invites,
       base:
         charterData.owner === params.group.owner

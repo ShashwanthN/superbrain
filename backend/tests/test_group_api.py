@@ -3,6 +3,7 @@ The routes of docs/GROUPS_PROTOCOL.md (5, 7, 8) against one server, attacks
 included. Nothing here leaves the process.
 """
 
+import asyncio
 import base64
 import io
 import json
@@ -685,3 +686,84 @@ def test_strangers_get_little_room(server, client, group, monkeypatch):
     assert server.signed(group.owner, "POST", "/g/v1/records", big)[0] == 200
     monkeypatch.setattr(routes, "LARGE_BODIES", 0)
     assert server.signed(group.owner, "POST", "/g/v1/records", big)[0] == 429
+
+
+def test_undos_cannot_be_chained(server, group):
+    ravi = group.member()
+    share = group.share(ravi, "https://example.com/mine")
+    server.records(group.owner, group.records[-3])
+    server.records(ravi, *group.records[-2:])
+    first = group.undo(ravi, share)
+    assert server.records(ravi, first) == [("new", None)]
+    assert server.records(ravi, group.undo(ravi, first)) == [("refused", "invalid")]
+    server.records(group.owner, group.charter(remove=[ravi]))
+    assert server.records(ravi, group.undo(ravi, first), group.undo(ravi, group.records[-2])) == [
+        ("refused", "invalid")] * 2
+
+
+def test_a_new_host_can_bring_its_persons_join(server, group, monkeypatch):
+    # Whoever let that person in may be off, so this server hasn't heard of them
+    invite = group.invite()
+    server.records(group.owner, group.records[-1])
+    friend, theirs = key(), key()
+    join, host = group.join(friend, invite), group.host(friend, theirs)
+    assert set(server.records(theirs, host)) == {("refused", "not_here")}
+    monkeypatch.setattr(routes, "MAX_MEMBERS", 1)
+    assert set(server.records(theirs, join, host)) == {("refused", "not_here")}
+    monkeypatch.setattr(routes, "MAX_MEMBERS", 100)
+    assert server.records(theirs, join, host) == [("new", None)] * 2
+    assert member_ids(server, group) == {group.owner.id, friend.id}
+    assert server.post(theirs, "/g/v1/sync", {"group": group.id, "after": None})[0] == 200
+
+
+def test_a_removed_person_does_not_come_back_as_a_host(server, group):
+    invite = group.invite()
+    server.records(group.owner, group.records[-1])
+    ravi, theirs = key(), key()
+    join = group.join(ravi, invite)
+    server.records(ravi, join)
+    server.records(group.owner, group.charter(remove=[ravi]))
+    again = group.invite(epoch=2)
+    server.records(group.owner, group.records[-1])
+    for sent in (join, group.join(ravi, again)):
+        assert set(server.records(theirs, sent, group.host(ravi, theirs))) == {("refused", "not_here")}
+    assert ravi.id not in member_ids(server, group)
+
+
+def test_large_bodies_in_someone_elses_name(hosting, group, monkeypatch):
+    """Until a body is here, its key is only a claim, so no key gets all the room."""
+    async def run():
+        go, answers = asyncio.Event(), []
+
+        async def app(scope, receive, send):
+            await receive()
+            await send({"type": "http.response.start", "status": 200, "headers": []})
+            await send({"type": "http.response.body", "body": b"{}"})
+
+        guard = routes.Signatures(app, lambda: hosting)
+
+        async def slow(who):
+            async def receive():
+                await go.wait()
+                return {"type": "http.request", "body": b"", "more_body": False}
+
+            async def send(message):
+                if message["type"] == "http.response.start":
+                    answers.append(message["status"])
+            await guard({"type": "http", "method": "POST", "path": "/g/v1/records", "headers": [
+                (b"x-sb-key", who.encode()), (b"x-sb-time", b"1"), (b"x-sb-sign", b"x"),
+                (b"content-length", b"4000000")]}, receive, send)
+
+        # The server's own ID is public, so it doesn't count as someone it knows
+        await slow(hosting.config.id)
+        assert answers == [413]
+        answers.clear()
+        waiting = [asyncio.create_task(slow(group.owner.id)) for _ in range(5)]
+        while len(answers) < 2:
+            await asyncio.sleep(0.01)
+        assert answers == [429, 429] and guard._large == {group.owner.id: 3}
+        go.set()
+        await asyncio.gather(*waiting)
+        assert answers[2:] == [401] * 3 and guard._large == {}
+
+    asyncio.run(asyncio.wait_for(run(), 20))

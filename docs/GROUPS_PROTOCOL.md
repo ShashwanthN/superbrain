@@ -119,6 +119,9 @@ A share's record is dropped for good only when its own author undoes it or a `fo
 - Times are chosen by the author. A member's server could pass on a `join` with an old date for an invite that has ended. A member can invite people anyway, so this gives them little; the owner sees every member and can remove them.
 - A member's server can fill the group with up to 50,000 records.
 - A former owner whose server still hosts the group could, with a changed app, sign an old-looking charter from before the handover, and it could win. Hosts can't tell which came first. Removing that person ends it: their server is then no longer a host, and phones can't bring in a charter that isn't based on the current one.
+- Whoever knows the ID of a member or host can claim it for large requests until their signature is checked, and so slow down large requests to a server for a while. The limits above keep it to a part of the room for each ID.
+- A new host whose person joined through a host that has gone off is taken by the others only while that invite works and they know of it.
+- An owner's phone builds the list of former members from what a host tells it. It refuses changes to who was removed and dates that can't be, but a dishonest host can leave someone out who left, or give a wrong date for them.
 - A former owner's `undo` and `cancel` count for the time they were the owner.
 
 ## 5. Requests
@@ -151,7 +154,7 @@ A caller treats a reply without a right signature as no reply: another server ma
 | 410 | `group_deleted` | |
 | 422 | `invalid`, `link_not_allowed` | |
 | 413 | `invalid` | Body too large. 64 KB for anyone who isn't a member or host of a group here; otherwise 4 MB for `records`, 5 MB for `blobs`, 128 KB for `sync` |
-| 429 | `slow_down` | With `Retry-After` |
+| 429 | `slow_down` | With `Retry-After`. Also when 16 bodies over 64 KB are arriving, or 3 from the same key |
 | 503 | `catching_up` | Just started and still asking the other hosts. With `Retry-After` |
 
 ### For anyone
@@ -165,9 +168,9 @@ A caller treats a reply without a right signature as no reply: another server ma
 
 ### For people
 
-`POST /g/v1/records` `{records: [1 to 50]}` → `{results: [{id, status: "new"|"known"|"refused", code}]}`. All records must be the caller's own. `code` is one of the error codes, or `removed` (only the owner can ask you back), `group_full`, `too_many_hosts`. A `join` and the joiner's `profile` go in one request. Records of a group this server doesn't host: `not_here`.. Someone who isn't in the group gets `not_here` for everything, as if it weren't hosted.
+`POST /g/v1/records` `{records: [1 to 50]}` → `{results: [{id, status: "new"|"known"|"refused", code}]}`. All records must be the caller's own. `code` is one of the error codes, or `removed` (only the owner can ask you back), `group_full`, `too_many_hosts`. A `join` and the joiner's `profile` go in one request. Records of a group this server doesn't host: `not_here`. Someone who isn't in the group gets `not_here` for everything, as if it weren't hosted.
 
-Limits for one person in one group, from phones: 2,000 invites, joins and the like, 100 leaves and forgets, and undos naming at most 1,000 shares the host doesn't know. Someone no longer in the group can only undo shares of theirs that the host knows.
+Limits for one person in one group, from phones: 2,000 invites, joins and the like, 100 leaves and forgets, and undos naming at most 1,000 shares the host doesn't know. An `undo` that names a record which isn't a share is `invalid`. Someone no longer in the group can only undo shares of theirs that the host knows.
 
 `PUT /g/v1/blobs`, the body is a JPEG, PNG or WebP of at most 5 MB → `{hash}`. For members of a group hosted here. The server re-encodes it (512 px, no metadata); `hash` is `b64(SHA-256)` of the result.
 
@@ -205,7 +208,8 @@ Times in these are milliseconds. A cursor is text that only its server understan
 - It keeps every undone share ID it was told. A post shows while it has a share that isn't undone.
 - Shares are added up, never dropped, except when `undone`. A `ready` post never goes back to `waiting` or `failed`.
 - A `Group` replaces the stored one unless its `version` is lower. `out` counts unless its `version` is lower.
-- An `ask` is hidden once the person is in that group, ignored it or blocked its sender. Hosts aren't told.
+- The same server ID with different addresses in two groups is asked separately, each only about the group that names that address.
+- An `ask` counts only if its sender is a member of a group that server may speak about, and shows the name known there. It is hidden once the person is in that group, ignored it or blocked its sender. Hosts aren't told.
 - `not_here` and groups missing from `in` mean nothing by themselves: ask another host.
 - A group the person left, or was told `out` of, stays away for a day even if a host that is behind still lists it, unless its `version` is higher or the person joins again.
 
@@ -215,7 +219,7 @@ Times in these are milliseconds. A cursor is text that only its server understan
 
 `POST /g/v1/records` also works for a host, with records of anyone, but only of groups it hosts too.
 
-A host that was just added sends its `host` record in a `records` request of its own, before anything else. It is taken only if the record's author is a member by the records already here. A `join` that comes along doesn't count: only phones' joins are checked against the clock, so an ended invite could otherwise be used with an old date.
+A host that was just added sends its `host` record, with that person's `join`, in a `records` request of its own, before anything else. It is taken only if the author is a member by the records already here, or if the `join` names an invite that this server has and that still works now. The join's own date isn't enough, since an ended invite could be used with an old one.
 
 - Every host keeps a `sync` request open to every other host that has an address.
 - A host without an address also sends its new records to them.
@@ -260,4 +264,4 @@ payload: b64(JSON {"v": 1, "g": group ID, "s": b64(16 random bytes), "h": [[serv
 - The invite key's seed is `SHA-256("superbrain-invite-1\n" + the 16 bytes)`.
 - The part after `#` isn't sent to the web server. The page's script turns it into the `superbrain://` link.
 - `h` lists up to 3 hosts, so the invite works while any of them is up. The app reads the link itself and doesn't need the page.
-- Opening an invite for a group you're already in changes nothing, unless none of its hosts answers. Then the app shows the new addresses the link has for hosts you already know, and uses them if you say yes. A link is no proof that a server hosts the group.
+- Opening an invite for a group you're already in changes nothing, unless none of its hosts answers. Then the app shows the addresses the link has, and uses them if you say yes. A link is no proof that a server hosts the group.

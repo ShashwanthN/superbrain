@@ -79,12 +79,17 @@ class AlertsTest {
     @Test
     fun asksAreAnnouncedOnce() {
         fun ask(id: String, from: String = "asha", group: String = "new", expires: Long = start + 10) =
-            Ask(id, from, group, expires)
-        val asks = listOf(ask("1"), ask("1"), ask("2", from = "tom"), ask("3", group = "g"), ask("4", expires = start))
-        val (new, seen) = checkAsks(emptyMap(), asks, setOf("g"), setOf("tom"), start)
+            Ask(id, from, group, expires, setOf("g"))
+        val people = mapOf("g" to setOf("asha", "tom"), "h" to setOf("mum"))
+        // Mum is only in a group which that host has no part in
+        val asks = listOf(
+            ask("1"), ask("1"), ask("2", from = "tom"), ask("3", group = "g"), ask("4", expires = start),
+            ask("5", from = "mum"), ask("6", from = "nobody"),
+        )
+        val (new, seen) = checkAsks(emptyMap(), asks, setOf("g"), people, setOf("tom"), start)
         assertEquals(listOf("1"), new.map { it.id })
-        assertTrue(checkAsks(seen, asks, setOf("g"), setOf("tom"), start).first.isEmpty())
-        assertTrue(checkAsks(seen, emptyList(), setOf("g"), emptySet(), start + 20).second.isEmpty())
+        assertTrue(checkAsks(seen, asks, setOf("g"), people, setOf("tom"), start).first.isEmpty())
+        assertTrue(checkAsks(seen, emptyList(), setOf("g"), people, emptySet(), start + 20).second.isEmpty())
     }
 
     private val me = personKey(ByteArray(16) { 1 })
@@ -114,6 +119,20 @@ class AlertsTest {
                 // Each host gets its own cursor, and then the one it gave
                 val sent = good.got.map { it.json().getJSONObject("groups").getString("g") }
                 assertEquals(listOf("old-${good.key.id}", "c-s1"), sent)
+            }
+        }
+    }
+
+    @Test
+    fun aGroupCannotSendAnotherGroupsRequestsElsewhere() {
+        FakeHost(3).use { real ->
+            FakeHost(4).use { trap ->
+                real.answer = { Say(body = """{"in":["g"],"cursors":{"g":"1"}}""") }
+                val evil = GroupRef("e", "E", null, listOf(HostRef(real.key.id, trap.ref.address)), false)
+                val good = GroupRef("g", "G", null, listOf(real.ref), false)
+                val (_, _, answered) = fetchChanges(HostClient(MapMarks()), me, listOf(evil, good)) { _, _ -> null }
+                assertEquals(setOf("g"), answered)
+                assertTrue(trap.got.none { it.json().getJSONObject("groups").has("g") })
             }
         }
     }

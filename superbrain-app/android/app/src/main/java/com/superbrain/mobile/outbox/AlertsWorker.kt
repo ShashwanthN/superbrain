@@ -100,8 +100,11 @@ class AlertsWorker(context: Context, params: WorkerParameters) : CoroutineWorker
                     memory(stored), changes.shares, changes.undone, mine, answered, key.id,
                     groups.filter { it.muted }.map { it.id }.toSet(), foreground, now,
                 )
+                val people = mine.associateWith { id ->
+                    known.optJSONObject(id)?.optJSONObject("members")?.keys()?.asSequence()?.toSet().orEmpty()
+                }
                 val (asks, seen) = checkAsks(
-                    stored.optJSONObject("asks").longs(), changes.asks, mine, config.blocked, now,
+                    stored.optJSONObject("asks").longs(), changes.asks, mine, people, config.blocked, now,
                 )
                 newCursors.forEach { (at, cursor) -> cursors.put("${at.first}|${at.second}", cursor) }
 

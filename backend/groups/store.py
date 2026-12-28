@@ -244,9 +244,11 @@ class Store:
             last = row["seq"]
         return out, last, False
 
-    def own_host_records(self, gid, server) -> list:
-        return [r.wire() for r in self._records("gid = ? AND kind = 'host'", (gid,))
-                if r.d["server"] == server]
+    def introduction(self, gid, server) -> list:
+        """What tells another host that this server is one: its `host` records and the joins behind them."""
+        mine = [r for r in self._records("gid = ? AND kind = 'host'", (gid,)) if r.d["server"] == server][-10:]
+        joins = [r for r in self._records("gid = ? AND kind = 'join'", (gid,)) if r.author in {h.author for h in mine}]
+        return [r.wire() for r in joins[-10:] + mine]
 
     def newest_for_server(self, gid, server) -> int:
         """The latest time in a host or address record about a server."""
@@ -539,6 +541,11 @@ class Store:
                         (gid, *part, person)).fetchone():
                     raise Refused("invalid")
             if kind == "undo":
+                # An undo of an undo would let a chain of them grow for ever
+                if self.db.execute(
+                        f"SELECT 1 FROM records WHERE gid = ? AND id IN ({_marks(d['shares'])}) AND kind != 'share'",
+                        (gid, *d["shares"])).fetchone():
+                    raise Refused("invalid")
                 unseen = self._unseen(gid, person, d["shares"])
                 if unseen is None:
                     return _result(record, "known")  # all of it is undone already
@@ -600,7 +607,8 @@ class Store:
                                (gid, share, person)).fetchone():
                 continue
             new = True
-            if not self.db.execute("SELECT 1 FROM records WHERE gid = ? AND id = ?", (gid, share)).fetchone():
+            if not self.db.execute("SELECT 1 FROM records WHERE gid = ? AND id = ? AND kind = 'share'",
+                                   (gid, share)).fetchone():
                 unseen += 1
         return unseen if new else None
 
@@ -608,7 +616,7 @@ class Store:
         return self.db.execute(
             "SELECT COUNT(*) FROM records r JOIN undos u ON u.gid = r.gid AND u.undo = r.id "
             "WHERE r.gid = ? AND r.author = ? AND r.kind = 'undo' "
-            "AND NOT EXISTS (SELECT 1 FROM records s WHERE s.gid = u.gid AND s.id = u.share) "
+            "AND NOT EXISTS (SELECT 1 FROM records s WHERE s.gid = u.gid AND s.id = u.share AND s.kind = 'share') "
             "AND NOT EXISTS (SELECT 1 FROM dropped d WHERE d.gid = u.gid AND d.id = u.share)",
             (gid, person)).fetchone()[0]
 

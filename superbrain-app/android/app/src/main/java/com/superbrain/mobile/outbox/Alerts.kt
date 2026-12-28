@@ -74,16 +74,20 @@ fun checkAlerts(
     return AlertResult(AlertMemory(floors, waiting, announced, gone), announce)
 }
 
-data class Ask(val id: String, val from: String, val group: String, val expires: Long)
+/** @param via the groups that the host which passed it on has a part in */
+data class Ask(val id: String, val from: String, val group: String, val expires: Long, val via: Set<String>)
 
 /**
  * @param seen request ID to when it expires, for those already dealt with
+ * @param members the people known in each group. Whoever asks has to be in one of [Ask.via]
  * @return the requests to announce now, and the new [seen]
  */
 fun checkAsks(
-    seen: Map<String, Long>, asks: List<Ask>, groups: Set<String>, blocked: Set<String>, now: Long,
+    seen: Map<String, Long>, asks: List<Ask>, groups: Set<String>, members: Map<String, Set<String>>,
+    blocked: Set<String>, now: Long,
 ): Pair<List<Ask>, Map<String, Long>> {
-    val new = asks.distinctBy { it.id }
+    val new = asks.filter { ask -> ask.via.any { ask.from in members[it].orEmpty() } }
+        .distinctBy { it.id }
         .filter { it.id !in seen && it.expires > now && it.group !in groups && it.from !in blocked }
     return new to seen.filterValues { it > now } + new.associate { it.id to it.expires }
 }
@@ -128,7 +132,7 @@ class Changes {
         body.optJSONArray("asks")?.objects()?.forEach {
             asks += Ask(
                 it.getString("id"), it.getJSONObject("from").getString("id"), it.getString("group"),
-                it.getLong("expires"),
+                it.getLong("expires"), from,
             )
         }
         return answered to body.optBoolean("more")
@@ -150,9 +154,10 @@ fun fetchChanges(
     val all = Changes()
     val cursors = mutableMapOf<Pair<String, String>, String>()
     val pending = groups.mapTo(mutableSetOf()) { it.id }
-    val hosts = groups.flatMap { it.hosts }.sortedBy { it.address == null }.distinctBy { it.id }
+    // By address too: what one group says about where a server is doesn't count for another
+    val hosts = groups.flatMap { it.hosts }.distinct()
     for (host in client.ordered(hosts)) {
-        val theirs = groups.filter { group -> group.hosts.any { it.id == host.id } }.map { it.id }.toSet()
+        val theirs = groups.filter { host in it.hosts }.map { it.id }.toSet()
         val asked = theirs.filter { it in pending }
         if (asked.isEmpty()) continue
         val at = asked.associateWithTo(mutableMapOf()) { cursor(host.id, it) }

@@ -8,6 +8,7 @@ import {
   ChangesReply,
   CharterData,
   Group,
+  GroupBase,
   GroupAsk,
   GroupHost,
   GroupOutInfo,
@@ -176,6 +177,27 @@ export function buildFirstCharter(params: {
   };
 }
 
+/** How far another clock may be ahead of this one (the hosts allow the same). */
+const CLOCK_AHEAD_MS = 10 * 60 * 1000;
+
+/**
+ * Whether what a host says about former members can follow from the charter in force: it may
+ * add people who left since then, but not change who was removed or when.
+ */
+function isPlausiblePast(base: GroupBase, shown: Set<string>, createdAt: number, now: number): boolean {
+  const next = base.next.past;
+  for (const id of Object.keys(base.past)) {
+    if (!(id in next) && !shown.has(id)) return false;
+  }
+  return Object.entries(next).every(([id, [t, removed]]) => {
+    const before = base.past[id];
+    if (shown.has(id)) return false;
+    if (before && before[0] === t && before[1] === removed) return true;
+    // Someone who came back and left again, or left for the first time
+    return removed === 0 && t > (before?.[0] ?? createdAt) && t <= now + CLOCK_AHEAD_MS;
+  });
+}
+
 /**
  * Build the next charter from `group.base`.
  * Keeps `epoch`, `members`, and `past` of the current one UNLESS `removeMemberId` is provided.
@@ -228,6 +250,9 @@ export function buildNextCharter(params: {
 
   const now = params.nowMs ?? Date.now();
   const nextMembers = base.next.members.filter(id => id !== targetId);
+  if (!isPlausiblePast(base, shown, group.created_at, now)) {
+    throw new Error('The list of former members doesn’t add up. Refresh and try again.');
+  }
   const nextPast: Record<string, [number, 0 | 1]> = { ...base.next.past, [targetId]: [now, 1] };
 
   return {
@@ -333,11 +358,13 @@ export function planHostSyncBatches(
       continue;
     }
     const chosen = ordered[0];
-    const existing = hostMap.get(chosen.id);
+    // By address too: what one group says about where a server is doesn't count for another
+    const place = `${chosen.id}\n${chosen.address}`;
+    const existing = hostMap.get(place);
     if (existing) {
       existing.groupIds.push(g.id);
     } else {
-      hostMap.set(chosen.id, { host: chosen, groupIds: [g.id] });
+      hostMap.set(place, { host: chosen, groupIds: [g.id] });
     }
   }
 
@@ -484,6 +511,16 @@ function mergeOnePost(
 }
 
 /**
+ * `base.prev` is the hash of the charter in force. While it stays the same, so do the members
+ * and past in that charter, whatever a host says now.
+ */
+function keepCharter(existing: Group | undefined, incoming: Group): Group {
+  const before = existing?.base;
+  if (!before || !incoming.base || before.prev !== incoming.base.prev) return incoming;
+  return { ...incoming, base: { ...incoming.base, members: before.members, past: before.past } };
+}
+
+/**
  * Pure merge implementing docs/GROUPS_PROTOCOL.md section 5 "How a phone merges".
  */
 export function mergeChangesReply(params: {
@@ -525,8 +562,9 @@ export function mergeChangesReply(params: {
       }
       const existing = state.groups.get(incoming.id);
       if (!existing || incoming.version >= existing.version) {
-        groupsToUpsert.push(incoming);
-        state.groups.set(incoming.id, incoming);
+        const group = keepCharter(existing, incoming);
+        groupsToUpsert.push(group);
+        state.groups.set(group.id, group);
       }
       if (outVer !== undefined && incoming.version > outVer) {
         state.outVersions?.delete(incoming.id);
@@ -653,8 +691,18 @@ export function mergeChangesReply(params: {
       if (activeGroupIds.has(ask.group)) continue;
       if (state.ignoredAskIds.has(ask.id)) continue;
       if (state.blockedPersonIds.has(ask.from.id)) continue;
-      asksToUpsert.push(ask);
-      state.asks.set(ask.id, ask);
+      // It has to come from someone in a group this server hosts, by the name known there
+      const sender = [...state.groups.values()]
+        .filter(g => maySpeakFor(g.id))
+        .flatMap(g => g.members)
+        .find(m => m.id === ask.from.id);
+      if (!sender) continue;
+      const checked: GroupAsk = {
+        ...ask,
+        from: { id: sender.id, name: sender.name, photo: sender.photo },
+      };
+      asksToUpsert.push(checked);
+      state.asks.set(checked.id, checked);
     }
   }
 
