@@ -38,6 +38,8 @@
         <data android:scheme="superbrain"/>
         <data android:scheme="exp+superbrain-mobile"/>
       </intent-filter>
+      <!-- Direct Share: lets groups appear as their own targets in the share sheet -->
+      <meta-data android:name="android.app.shortcuts" android:resource="@xml/share_targets"/>
       <intent-filter android:autoVerify="true" data-generated="true">
         <action android:name="android.intent.action.VIEW"/>
         <data android:scheme="https" android:host="instagram.com" android:pathPrefix="/p"/>
@@ -54,6 +56,9 @@
         <data android:mimeType="text/plain"/>
         <category android:name="android.intent.category.DEFAULT"/>
       </intent-filter>
+      <!-- Direct Share before Android 10 -->
+      <meta-data android:name="android.service.chooser.chooser_target_service" android:value="androidx.sharetarget.ChooserTargetServiceCompat"/>
     </activity>
+    <receiver android:name=".outbox.UndoReceiver" android:exported="false"/>
   </application>
 </manifest>

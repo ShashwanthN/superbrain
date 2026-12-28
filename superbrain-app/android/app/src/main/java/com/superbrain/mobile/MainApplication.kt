@@ -2,6 +2,10 @@ package com.superbrain.mobile
 
 import android.app.Application
 import android.content.res.Configuration
+import com.superbrain.mobile.outbox.Foreground
+import com.superbrain.mobile.outbox.Outbox
+import com.superbrain.mobile.outbox.OutboxPackage
+import kotlin.concurrent.thread
 
 import com.facebook.react.PackageList
 import com.facebook.react.ReactApplication
@@ -25,6 +29,7 @@ class MainApplication : Application(), ReactApplication {
             PackageList(this).packages.apply {
               // Packages that cannot be autolinked yet can be added manually here, for example:
               // add(MyReactNativePackage())
+              add(OutboxPackage())
             }
 
           override fun getJSMainModuleName(): String = ".expo/.virtual-metro-entry"
@@ -47,6 +52,9 @@ class MainApplication : Application(), ReactApplication {
     }
     loadReactNative(this)
     ApplicationLifecycleDispatcher.onApplicationCreate(this)
+    registerActivityLifecycleCallbacks(Foreground)
+    // Anything a killed process left unscheduled; does nothing with an empty outbox
+    thread { Outbox.kick(this, keep = true) }
   }
 
   override fun onConfigurationChanged(newConfig: Configuration) {

@@ -3,5 +3,9 @@
 
     <uses-permission android:name="android.permission.SYSTEM_ALERT_WINDOW"/>
 
-    <application android:usesCleartextTraffic="true" tools:targetApi="28" tools:ignore="GoogleAppIndexingWarning" tools:replace="android:usesCleartextTraffic" />
+    <application android:usesCleartextTraffic="true" tools:targetApi="28" tools:ignore="GoogleAppIndexingWarning" tools:replace="android:usesCleartextTraffic">
+        <activity android:name=".outbox.DebugShareActivity" android:exported="true" android:permission="android.permission.DUMP" />
+        <!-- Only adb's shell holds DUMP, so no other app can send this -->
+        <receiver android:name=".outbox.OutboxDebugReceiver" android:exported="true" android:permission="android.permission.DUMP" />
+    </application>
 </manifest>
