@@ -45,6 +45,7 @@ import { GroupMember, GroupPost, LocalGroupRecord } from '../services/groupTypes
 import {
   formatClockTime,
   formatGroupError,
+  isOtherHostsUnreachable,
   formatRelativeTime,
   pickGroupPhoto,
 } from '../services/groupFormat';
@@ -88,6 +89,7 @@ const GroupDetailScreen = ({ navigation, route }: Props) => {
   const [uploadingPhoto, setUploadingPhoto] = useState(false);
   const [hostToggleBusy, setHostToggleBusy] = useState(false);
   const [showStopHostingConfirm, setShowStopHostingConfirm] = useState(false);
+  const [otherHostsUnreachable, setOtherHostsUnreachable] = useState(false);
 
   const [removeTarget, setRemoveTarget] = useState<GroupMember | null>(null);
   const [handOverTarget, setHandOverTarget] = useState<GroupMember | null>(null);
@@ -227,17 +229,32 @@ const GroupDetailScreen = ({ navigation, route }: Props) => {
     }
   };
 
+  const closeStopHosting = () => {
+    setShowStopHostingConfirm(false);
+    setOtherHostsUnreachable(false);
+  };
+
+  const cancelStopHosting = () => {
+    const stopped = otherHostsUnreachable; // the server was already told, so host again
+    closeStopHosting();
+    if (stopped) handleToggleHosting(true);
+  };
+
   const confirmStopHosting = async () => {
     if (!group || hostToggleBusy) return;
     setHostToggleBusy(true);
     try {
-      await groupsService.stopHostingGroup(group);
-      setShowStopHostingConfirm(false);
+      await groupsService.stopHostingGroup(group, otherHostsUnreachable);
+      closeStopHosting();
       const fresh = await localDb.getGroup(groupId);
       if (fresh) setGroup(fresh);
       showToast('Stopped hosting this group.', 'info');
     } catch (err) {
-      setShowStopHostingConfirm(false);
+      if (isOtherHostsUnreachable(err) && !otherHostsUnreachable) {
+        setOtherHostsUnreachable(true);  // the dialog stays and offers to stop anyway
+        return;
+      }
+      closeStopHosting();
       showToast(formatGroupError(err, 'Could not stop hosting this group.'), 'error');
     } finally {
       setHostToggleBusy(false);
@@ -1246,15 +1263,19 @@ const GroupDetailScreen = ({ navigation, route }: Props) => {
         visible={showStopHostingConfirm}
         title="Stop hosting this group?"
         message={
-          isMyServerLastReachableHost
+          otherHostsUnreachable
+            ? 'None of the other hosts answers right now. If you stop anyway, posts they haven’t received yet are lost.'
+            : group?.hosts.length === 1
+            ? 'Your server is the only host. If you stop hosting, the group and its posts are gone for everyone. Ask a friend to host it first to keep it.'
+            : isMyServerLastReachableHost
             ? 'Your server is the last host with an address. If you stop hosting, nobody else will be able to reach this group until another host has an address.'
             : 'Your server will send anything missing to the other hosts and delete its copy of this group.'
         }
-        confirmText="Stop hosting"
+        confirmText={otherHostsUnreachable ? 'Stop anyway' : 'Stop hosting'}
         destructive
         loading={hostToggleBusy}
         icon="server-outline"
-        onCancel={() => setShowStopHostingConfirm(false)}
+        onCancel={cancelStopHosting}
         onConfirm={confirmStopHosting}
       />
 

@@ -1,5 +1,7 @@
 # Groups: build plan
 
+> **Note (2026-12-28):** This plan describes the transition from the earlier hub version and has been superseded. It is kept here as history. See [GROUPS_DESIGN.md](GROUPS_DESIGN.md) for the design and [GROUPS_PROTOCOL.md](GROUPS_PROTOCOL.md) for the current protocol.
+
 **Status:** started 2026-12-28 on the `feat/groups` branch. [GROUPS_DESIGN.md](GROUPS_DESIGN.md) says what Groups does, [GROUPS_PROTOCOL.md](GROUPS_PROTOCOL.md) is the exact contract.
 
 The first version had a separate hub (`hub/`). It worked, but nobody would set up a hub next to a server, and one hub being down stopped every group. This plan replaces it: members' servers host the group together.

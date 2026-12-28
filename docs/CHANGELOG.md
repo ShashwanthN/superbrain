@@ -11,9 +11,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **OpenCode Provider**: Use OpenCode Zen or Go for summaries and image analysis. Choose the plan and models, and refresh the model list, under Settings → AI Providers.
 - **CLI status Command**: Run 'superbrain-server status' (or 'update') to show server QR code and URLs instantly and safely without crashing on startup port conflicts.
 - **Mobile Retry Queue Screen**: A dedicated screen in Settings to see failed analyses, allowing you to directly delete stuck processing items using a new 'DELETE /queue/{shortcode}' endpoint.
-- **Groups (hub)**: A new service in `hub/` that anyone can host. It holds accounts, groups, invites and shared links, and hands links to members' servers to analyse. See `hub/DEPLOY.md`.
-- **Groups (server)**: Link your server to a group hub and it analyses the links you share there. Those posts stay out of your library unless you save them. Edited text is never sent, only the AI's original.
-- **Groups (app)**: Sign in to one or more hubs, create or join groups, and share links to up to 2 groups per save. Group feeds, invites, requests and "Save to my brain" are in the Library.
+- **Groups (hosting)**: Members' SuperBrain servers host groups together in their own SQLite file (`groups.db`) and copy signed records to each other, so a group keeps working while any host is up. There is nothing extra to install and no accounts. See `docs/GROUPS_DESIGN.md` and `docs/GROUPS_PROTOCOL.md`.
+- **Groups (server)**: Hosts analyse links shared in their groups through the existing queue (`/host` and `/g/v1` routes). Links analysed only for a group stay out of your library unless you save them. Edited text is never sent, only the AI's original, and other people's links never use your Instagram login.
+- **Groups (app)**: Create a key-based profile with a recovery code, create or join groups by invite link, QR code, or a request from someone you already share a group with, and share links to up to 2 groups per save. Group feeds, invites, requests, blocking, server hosting settings and "Save to my brain" are in the app.
 - **One-Tap Sharing**: Groups appear in Android's share sheet. A tap saves the link without opening the app, and the notification has an Undo button.
 - **Group Alerts**: Notifications for new group posts and requests, checked about every 15 minutes. Groups can be muted.
 - **Undo a Save**: The save panel can take back what it just saved. A link you already had stays in your library.
@@ -21,8 +21,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **Analyze Without Waiting**: `/analyze` accepts `"wait": false` to queue a link and answer at once.
 
 ### Security
-- **Hub Review**: Fixes from a security review. A member's server can no longer change where another member's link leads, strangers can't block your sign-in, and removing someone cancels the group's invite links. Large uploads are read only after sign-in is checked.
-- **Stored Keys (app)**: The hub keys and the background sender's copy of the access token are encrypted with Android's Keystore.
+- **Signed Group Records and Replies**: Group records and requests are Ed25519-signed and verified, and replies from group hosts are signed so another server taking over an old address can't pose as them. Strangers' large image uploads are refused before reading the body, and removing someone ends the group's invite links.
+- **Stored Keys (app)**: The person's identity key and the background sender's copy of the access token are encrypted with Android's Keystore.
 - **Access Token Leak**: `/connect-info` no longer returns the access token in any environment.
 - **Private Address Links**: Links, redirects and thumbnails that lead to private or local network addresses are refused. Page downloads ignore proxy environment variables.
 

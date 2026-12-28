@@ -15,6 +15,11 @@ export interface PickedPhoto {
   size?: number;
 }
 
+/** The person's own server answered, but could not reach the group's other hosts. */
+export function isOtherHostsUnreachable(err: unknown): boolean {
+  return (err as { response?: { status?: number } } | null)?.response?.status === 502;
+}
+
 export function formatGroupError(err: unknown, fallback = 'Something went wrong.'): string {
   const code = isGroupApiError(err)
     ? err.code

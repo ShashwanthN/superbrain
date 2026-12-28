@@ -128,7 +128,12 @@ Everything is stored in a local SQLite database **you own** — no cloud subscri
 
 ### 👥 Groups
 
-Share links with friends through a **hub** that any of you can host. You can use several hubs at once, and nothing changes if you use none.
+Share links with friends without setting up a separate service. There are no accounts: your identity is a key stored on your phone, with a recovery code to move it to a new phone. You join a group with an invite link, a QR code, or a request sent by someone you already share a group with.
+
+- **Who needs a server:** at least one member in a group must run a SuperBrain server to host it, and creating a group needs a server. Everyone else only needs the app.
+- **How to host:** open **Settings → Server hosting** on the app connected to your server. Friends outside your home network need a public address; when `start.py` opens a tunnel, it sets that address for you.
+- **When a host is off:** the group keeps working while any other host is up, because hosts copy signed records to each other. A host that was off catches up when it comes back. If every host is off, shares wait on your phone and send later.
+- **What others can see:** everyone in a group can see the addresses of the group's hosts.
 
 | Feature | Description |
 |---|---|
@@ -137,9 +142,9 @@ Share links with friends through a **hub** that any of you can host. You can use
 | **Undo** | Takes the link out of the group. Your own copy goes too, unless you already had it |
 | **Group only** | Shares a link without adding it to your library |
 | **Sends in the background** | Links are sent once you're online, even if the app is closed |
-| **Works without a server** | Links are kept on your phone and can still be shared to groups |
+| **Works without a server** | After you join a group, links stay on your phone and can still be shared to it |
 
-To host a hub, see [hub/DEPLOY.md](hub/DEPLOY.md). For the design, see [docs/GROUPS_DESIGN.md](docs/GROUPS_DESIGN.md).
+For the design, see [docs/GROUPS_DESIGN.md](docs/GROUPS_DESIGN.md). For the protocol, see [docs/GROUPS_PROTOCOL.md](docs/GROUPS_PROTOCOL.md).
 
 ---
 
@@ -150,18 +155,30 @@ superbrain/
 ├── backend/
 │   ├── start.py                  # Interactive setup wizard & server launcher
 │   ├── reset.py                  # Reset / clean utility (selective wipe)
-│   ├── api.py                    # FastAPI REST API (18 endpoints) + queue worker
+│   ├── api.py                    # FastAPI REST API + queue worker
 │   ├── main.py                   # Analysis orchestrator (parallel processing)
 │   ├── core/
 │   │   ├── model_router.py       # Multi-provider AI router with EMA ranking
 │   │   ├── opencode.py           # OpenCode provider: model list, saved choice, requests
-│   │   ├── database.py           # SQLite (WAL mode) — posts, queue, collections
+│   │   ├── database.py           # SQLite (WAL mode): posts, queue, collections, group_jobs
 │   │   ├── link_checker.py       # URL validator (Instagram / YouTube / web)
 │   │   ├── url_guard.py          # Blocks downloads from private network addresses
-│   │   ├── hub_client.py         # Takes analysis jobs from group hubs
 │   │   ├── thumbnails.py         # Small copies of thumbnails for groups
 │   │   ├── process_lock.py       # Locks between server processes
+│   │   ├── parent_watch.py       # Stops an analysis if its server process dies
+│   │   ├── token_file.py         # Shared Access Token file reader/writer
 │   │   └── category_manager.py   # Category normalisation & deduplication
+│   ├── groups/                   # Peer-hosted groups (SQLite groups.db)
+│   │   ├── config.py             # Server key, name, public address, daily limit
+│   │   ├── records.py            # Ed25519 keys, signatures, record validation
+│   │   ├── links.py              # Offline link IDs and URL checks
+│   │   ├── state.py              # Pure group state from signed records
+│   │   ├── store.py              # groups.db storage, views, blobs, rate limits
+│   │   ├── images.py             # Group photo and thumbnail encoding
+│   │   ├── net.py                # Signed requests to other hosts
+│   │   ├── sync.py               # Copying records and blobs between hosts
+│   │   ├── analysis.py           # Summaries for shared links via the local queue
+│   │   └── routes.py             # /g/v1, /i, and /host endpoints
 │   ├── analyzers/
 │   │   ├── visual_analyze.py     # Vision analysis (frame extraction + AI)
 │   │   ├── audio_transcribe.py   # Groq Whisper → local Whisper fallback
@@ -183,53 +200,71 @@ superbrain/
 │   ├── tests/
 │   └── requirements.txt
 │
-├── hub/                          # Group hub, hosted separately (FastAPI + Postgres)
-│   ├── API.md                    # The API between hub, app and servers
-│   ├── DEPLOY.md                 # Hosting guide (Docker Compose + Caddy)
-│   ├── app/
-│   ├── migrations/
-│   └── tests/
-│
-├── shared/link_ids.json          # Example links that all parts must give the same ID
+├── shared/
+│   ├── group_records.json        # Example signed records tested by server and Android
+│   ├── link_ids.json             # Example links that all parts must give the same ID
+│   └── make_group_records.py     # Generator for group_records.json
 │
 └── superbrain-app/               # React Native (Expo SDK 54)
     ├── App.tsx                   # Navigation + notification handlers
     ├── src/
     │   ├── screens/
     │   │   ├── HomeScreen.tsx          # Feed with search, filters, categories
-    │   │   ├── LibraryScreen.tsx       # Collections + failed analyses
+    │   │   ├── LibraryScreen.tsx       # Collections, groups, failed analyses
     │   │   ├── PostDetailScreen.tsx    # Full post view (edit, re-analyse, delete)
     │   │   ├── CollectionDetailScreen.tsx
-    │   │   ├── SettingsScreen.tsx      # Server URL + token configuration
+    │   │   ├── SettingsScreen.tsx      # Server URL, token, profile, hosting, blocked
+    │   │   ├── AIProviderScreen.tsx    # AI provider keys and OpenCode models
+    │   │   ├── InstagramScreen.tsx     # Instagram credentials
+    │   │   ├── DataImportExportScreen.tsx
+    │   │   ├── QRScannerScreen.tsx     # Scan a server QR code or group invite
     │   │   ├── ShareHandlerScreen.tsx  # Save panel: collections, groups, undo
-    │   │   ├── GroupDetailScreen.tsx   # Group feed, members and settings
-    │   │   ├── HubProfileScreen.tsx    # Hub account, and "Use my server for summaries"
+    │   │   ├── GroupDetailScreen.tsx   # Group feed, members, hosting switch, settings
+    │   │   ├── AddPeopleScreen.tsx     # Invite links, QR codes, requests to contacts
+    │   │   ├── GroupRequestsScreen.tsx # Accept, ignore or block join requests
+    │   │   ├── InviteJoinScreen.tsx    # Join a group from an invite link
+    │   │   ├── ProfileScreen.tsx       # Person key, name, photo, recovery code
+    │   │   ├── ServerHostingScreen.tsx # Server name, public address, daily limit
+    │   │   ├── BlockedPeopleScreen.tsx # Unblock people on this phone
+    │   │   ├── RetryQueueScreen.tsx    # Retry or delete queued failures
     │   │   ├── FailedAnalysisScreen.tsx
     │   │   └── SplashScreen.tsx
     │   ├── services/
-    │   │   ├── api.ts                  # Axios client
+    │   │   ├── api.ts                  # Axios client for your server
     │   │   ├── postsCache.ts           # Local posts + links and edits waiting to be sent
+    │   │   ├── syncService.ts          # Full and delta sync with your server
     │   │   ├── linkId.ts               # Link IDs, same rules as link_checker.py
     │   │   ├── saveOutcome.ts          # Decides if the server has a link or it must be resent
     │   │   ├── shareLink.ts            # Reads the shared link from the deep link
     │   │   ├── localDb.ts              # SQLite on the phone: posts and group feeds
     │   │   ├── nativeOutbox.ts         # Interface to the native Android outbox
     │   │   ├── outboxBridge.ts         # Keeps the app and the outbox in step
-    │   │   ├── hubs.ts, hubApi.ts      # Hubs you're signed in to, and their API
-    │   │   ├── groupSync.ts            # Fetches group feeds
+    │   │   ├── groups.ts               # Identity, profile, create, join, host, leave
+    │   │   ├── groupApi.ts             # /g/v1 calls through the native outbox
+    │   │   ├── groupAddress.ts         # Host addresses, invite links, deep links
+    │   │   ├── groupLogic.ts           # Pure rules for panel, feed merging, undo
+    │   │   ├── groupPrefs.ts           # Group only default, pin, mute, last used
+    │   │   ├── groupSync.ts            # Fetches group feeds from hosts
+    │   │   ├── groupTypes.ts           # Group protocol types
+    │   │   ├── groupFormat.ts          # Photo picking, dates, error text
     │   │   ├── collections.ts          # Collection CRUD + offline sync
     │   │   └── notificationService.ts  # Watch Later scheduling + channels
     │   ├── components/
-    │   │   └── CustomToast.tsx
+    │   │   ├── GroupAvatar.tsx
+    │   │   ├── ConfirmDialog.tsx
+    │   │   ├── QrCode.tsx
+    │   │   ├── OpenCodeSettings.tsx
+    │   │   ├── BottomNav.tsx
+    │   │   ├── CustomToast.tsx
+    │   │   └── UILibrary.tsx
     │   ├── types/index.ts
     │   └── theme/colors.ts
     └── android/                  # Native Android project (Gradle), edited by hand
-        └── …/mobile/outbox/      # Kotlin: background sending, share sheet, alerts
+        └── …/mobile/outbox/      # Kotlin: Ed25519 key, hosts, outbox, share sheet, alerts
 
-  └── superbrain-cli/               # npm wrapper for one-line backend install
+└── superbrain-cli/               # npm wrapper for one-line backend install
     ├── bin/superbrain.js         # Cross-platform launcher (downloads/runs backend)
-    ├── scripts/build.js          # Payload packager for npm release
-    └── payload/                  # Bundled backend template shipped to users
+    └── scripts/build.js          # Payload packager for npm release
 ```
 
 ---
@@ -697,12 +732,16 @@ All endpoints require the `X-API-Key` header with the Access Token.
 | `GET` | `/queue-status` | Current processing and queue state |
 | `GET` | `/queue/retry` | Items scheduled for automatic retry |
 | `POST` | `/queue/retry/flush` | Force-promote retry items to active queue |
-| `GET`, `PUT`, `DELETE` | `/hubs` | Group hubs this server analyses links for. Never returns a hub's key |
+| `GET`, `PUT` | `/host` | This server's hosting info: ID, name, address, daily limit, hosted groups |
+| `POST` | `/host/proof` | Sign proof that this server hosts a group for a member |
+| `PUT`, `DELETE` | `/host/groups/{gid}` | Start or stop hosting a group (`?force=1` deletes without reaching other hosts) |
 | `POST` | `/library` | Save a group's post without running the AI |
 | `GET` | `/settings/opencode` | OpenCode models and current choice (`?plan=zen\|go`, `?refresh=true`) |
 | `PUT` | `/settings/opencode` | Choose the OpenCode plan, text model and vision model |
 | `GET` | `/ping` | Connectivity check |
 | `GET` | `/health` | Health check with system info |
+
+Group hosting routes for phones and other hosts use Ed25519 signatures instead of `X-API-Key` (except `GET /g/v1`, `GET /g/v1/blobs/{hash}`, and `GET /i`, which are unsigned): `/g/v1`, `/g/v1/blobs`, `/g/v1/blobs/{hash}`, `/g/v1/preview`, `/g/v1/records`, `/g/v1/changes`, `/g/v1/sync`, and `/i`. See [docs/GROUPS_PROTOCOL.md](docs/GROUPS_PROTOCOL.md) for the full contract.
 
 Posts analysed only for a group stay out of your library: lists, search, stats and export don't show them.
 

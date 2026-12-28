@@ -1,26 +1,27 @@
 # Backend Codemap
 
-**Last Updated:** 2026-03-31
+**Last Updated:** 2026-12-28
 **Location:** `backend/`
 
 ## Architecture
 
 ```
 ┌────────────────────────────────────────────────────────────────────────────┐
-│                        FASTAPI BACKEND (v1.02)                             │
+│                        FASTAPI BACKEND                                     │
 ├────────────────────────────────────────────────────────────────────────────┤
 │                                                                            │
 │  ┌────────────────────────────────────────────────────────────────────┐   │
-│  │                    API Endpoints (api.py - 1376+ lines)           │   │
+│  │                    API Endpoints (api.py - 2433 lines)             │   │
 │  │  /connect  /analyze  /caption  /cache  /recent  /stats  /collections│   │
-│  │  /queue  /post  /settings  /import  /export  /reset                │   │
+│  │  /queue  /post  /settings  /import  /export  /reset  /library       │   │
+│  │  + groups/routes.py: /host/*  /g/v1/*  /i                          │   │
 │  └────────────────────────────────────────────────────────────────────┘   │
 │                              │                                             │
 │          ┌───────────────────┼───────────────────┐                        │
 │          ▼                   ▼                    ▼                        │
 │  ┌─────────────┐     ┌─────────────┐     ┌─────────────┐                 │
-│  │   Database  │     │    Queue    │     │   Workers   │                 │
-│  │  (MongoDB)  │     │  Manager    │     │   Thread    │                 │
+│  │  superbrain │     │    Queue    │     │  groups.db  │                 │
+│  │  (SQLite)   │     │  Manager    │     │  & HostSync │                 │
 │  └─────────────┘     └─────────────┘     └─────────────┘                 │
 │                              │                                           │
 │                              ▼                                           │
@@ -45,17 +46,33 @@
 
 | Module | Purpose | Location |
 |--------|---------|----------|
-| `api.py` | FastAPI REST endpoints | Root (1376+ lines) |
+| `api.py` | FastAPI REST endpoints (43 routes) + queue worker | Root (2433 lines) |
 | `main.py` | Content analysis orchestrator | Root |
-| `database.py` | MongoDB operations | `core/` |
+| `database.py` | SQLite operations (`superbrain.db`) | `core/` |
 | `link_checker.py` | URL validation & type detection | `core/` |
 | `url_guard.py` | `safe_get`: downloads untrusted URLs, public addresses only | `core/` |
 | `model_router.py` | AI model routing | `core/` |
 | `opencode.py` | OpenCode provider | `core/` |
-| `hub_client.py` | Takes analysis jobs from group hubs and sends results | `core/` |
-| `thumbnails.py` | Small thumbnail copies for groups | `core/` |
+| `thumbnails.py` | Small thumbnail copies for groups and `/library` | `core/` |
 | `process_lock.py` | Locks between server processes | `core/` |
+| `parent_watch.py` | Stops an analysis when its parent server process dies | `core/` |
+| `token_file.py` | Reads and writes the shared Access Token file | `core/` |
 | `category_manager.py` | Category management | `core/` |
+
+### Groups Hosting (`backend/groups/`)
+
+| Module | Purpose |
+|--------|---------|
+| `config.py` | Server Ed25519 key (`config/server.key`), name, public address (`config/public_address`), daily limit |
+| `records.py` | Ed25519 keys, signatures, origin normalization, record shape validation |
+| `links.py` | Offline link IDs and URL checks matching `link_checker.py` without network access |
+| `state.py` | Pure functions deriving group membership, hosts, posts, and profiles from records |
+| `store.py` | `groups.db` SQLite storage, views, blobs, cursors, rate limits, pending records |
+| `images.py` | Group photo and thumbnail validation and WebP encoding |
+| `net.py` | Signed requests to peer hosts (public addresses only unless `GROUPS_ALLOW_LOCAL=1`) |
+| `sync.py` | `Hosting` and `HostService` background threads for peer record and blob replication |
+| `analysis.py` | `Analyser`: turns waiting group links into `group_jobs` and signs `summary` or `failed` records |
+| `routes.py` | `Signatures` middleware, `/g/v1/*`, `/i`, and `/host/*` routes |
 
 ### Analyzers
 
@@ -89,14 +106,7 @@
 
 ```
 POST /connect
-  - Connect using sync code (no auth required)
-  - Body: { sync_code: string }
-  - Returns: { success, sync_code, api_token }
-
-POST /reset/sync-code
-  - Reset sync code (requires auth)
-  - Returns: { success, sync_code, message }
-  - Auth: X-API-Key header
+  - Connect using access token / connection info (no auth required)
 
 POST /reset/api-token
   - Reset API token (requires auth)
@@ -167,6 +177,10 @@ GET /queue/retry
 POST /queue/retry/flush
   - Immediately promote retry-ready items
   - Auth: X-API-Key header
+
+DELETE /queue/{shortcode}
+  - Remove a queued, processing, or retry item
+  - Auth: X-API-Key header
 ```
 
 ### Collections
@@ -207,15 +221,58 @@ PUT /post/{shortcode}
 
 ### Groups
 
+Owner routes (require `X-API-Key`):
+
 ```
-GET, PUT, DELETE /hubs
-  - Hubs this server analyses links for (key never returned)
+GET /host
+  - This server's ID, name, address, daily limit, and hosted groups
+
+PUT /host
+  - Update name, address (empty/null falls back to tunnel address), or daily_limit (0-1000)
+
+POST /host/proof
+  - Sign proof for a member's `host` record: { group, person }
+
+PUT /host/groups/{gid}
+  - Start hosting a group (new group records, or fetch existing group from peers)
+
+DELETE /host/groups/{gid}
+  - Push pending records to peers, then delete local group data (`?force=1` skips peer check)
 
 POST /library
-  - Save a group's post without running the AI
-
-Details: hub/API.md
+  - Save a group's post into the personal library without running the AI
 ```
+
+Protocol routes (Ed25519-signed via `X-SB-Key`, `X-SB-Time`, `X-SB-Sign` with signed replies, except the three unsigned routes noted):
+
+```
+GET /g/v1
+  - Unsigned: { id, name, protocol: 1, time }
+
+GET /g/v1/blobs/{name}
+  - Unsigned: WebP picture by hash
+
+GET /i
+  - Unsigned: invite landing page (fragment stays client-side)
+
+POST /g/v1/preview
+  - Signed with invite key: preview group metadata and hosts
+
+POST /g/v1/records
+  - Submit 1 to 50 signed records (person's own, or any author from a peer host)
+
+PUT /g/v1/blobs
+  - Upload a picture (members: JPEG/PNG/WebP up to 5 MB, re-encoded to 512 px WebP;
+    hosts: WebP up to 1 MB and 1024 px stored unchanged)
+
+POST /g/v1/changes
+  - Fetch updated groups, posts (up to 200), undone shares, departures, and asks
+
+POST /g/v1/sync
+  - Host-to-host replication (long poll up to 25 s, up to 500 records or 2 MB)
+```
+
+Details: [../GROUPS_PROTOCOL.md](../GROUPS_PROTOCOL.md)
 
 ### Settings Endpoints
 
@@ -335,8 +392,8 @@ Download  Direct Analysis
              │
              ▼
 ┌─────────────────────────┐
-│   MongoDB Cache        │
-│   (database.py)        │
+│   SQLite Cache          │
+│   (database.py)         │
 └─────────────────────────┘
 ```
 
@@ -364,18 +421,21 @@ The backend uses a sync code system for easy mobile app connection:
 ## Configuration
 
 ### Environment Variables
-- MongoDB connection via `core/database.py`
-- API keys via config
+- `DATABASE_PATH` - Path to `superbrain.db` (defaults to `backend/superbrain.db`)
+- `GROUPS_DB_PATH` - Path to `groups.db` (defaults to next to `superbrain.db`)
+- `GROUPS_KEY_FILE` - Path to Ed25519 server key (defaults to `backend/config/server.key`)
+- `PUBLIC_ADDRESS_FILE` - Path written by `start.py` with the tunnel's public URL (defaults to `backend/config/public_address`)
+- `GROUPS_ALLOW_LOCAL=1` - Allows contacting private/local host addresses for testing
+- API keys via config / `.env`
 
 ### Key Dependencies
 ```
-fastapi>=0.100.0
-uvicorn>=0.23.0
-pymongo>=4.0.0
-google-generativeai>=0.3.0
-openai>=1.0.0
-instaloader>=4.9.0
-whisper
+fastapi
+uvicorn
+cryptography
+Pillow
+requests
+instaloader
 python-dotenv
 pydantic
 ```

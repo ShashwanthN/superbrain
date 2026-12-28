@@ -1,15 +1,16 @@
 # Database Codemap
 
-**Last Updated:** 2026-03-31
+**Last Updated:** 2026-12-28
 **Database:** SQLite (file-based, self-hosted)
 
-## Database File
+## Database Files
 
-- **Location:** `backend/superbrain.db`
+- **Library database:** `backend/superbrain.db` (override with `DATABASE_PATH`)
+- **Groups database:** `backend/groups.db` (override with `GROUPS_DB_PATH`; defaults to the same directory as `superbrain.db`)
 - **Type:** SQLite with WAL mode for concurrent reads
-- **Features:** Foreign keys enabled, automatic migrations
+- **Features:** Foreign keys enabled on `superbrain.db`, `PRAGMA secure_delete=ON` on `groups.db`, automatic schema creation and migrations
 
-## Tables
+## Library Database Tables (`superbrain.db`)
 
 ### 1. Analyses Table
 
@@ -36,7 +37,8 @@ CREATE TABLE analyses (
     text_analysis       TEXT,
     is_hidden           INTEGER DEFAULT 0, -- soft delete
     in_library          INTEGER DEFAULT 1, -- 0: analysed only for a group
-    ai_original         TEXT           -- AI text before the owner's edits ('': unknown)
+    ai_original         TEXT,          -- AI text before the owner's edits ('': unknown)
+    private_source      INTEGER        -- 1: may contain login-only content; NULL: unknown
 );
 ```
 
@@ -62,9 +64,11 @@ CREATE TABLE processing_queue (
     attempts    INTEGER DEFAULT 0,
     reason      TEXT,     -- why retry is needed
     content_type TEXT,
-    claim       TEXT,     -- which process is analysing it
-    force       INTEGER DEFAULT 0  -- redo a post that already has a result
-    -- also hub_only and original_only, for group jobs
+    claim         TEXT,                -- which process is analysing it
+    force         INTEGER DEFAULT 0,   -- redo a post that already has a result
+    group_only    INTEGER DEFAULT 0,   -- 1: only a group asked for it
+    anonymous     INTEGER DEFAULT 0,   -- 1: run without the owner's logins
+    original_only INTEGER DEFAULT 0    -- 1: keep owner's text, save ai_original only
 );
 ```
 
@@ -91,10 +95,64 @@ CREATE TABLE collections (
 **Default Collection:**
 - `default_watch_later` - Auto-created "Watch Later" collection
 
-### 4. Hub Tables
+### 4. Group Jobs Table
 
-- `hub_links` - Linked group hubs, with their secret keys (never exported)
-- `hub_jobs` - Jobs taken from a hub and not yet reported back
+Links that groups hosted by this server need analysed (managed by `backend/groups/analysis.py`).
+
+```sql
+CREATE TABLE group_jobs (
+    gid         TEXT,
+    link_id     TEXT,
+    url         TEXT,
+    shortcode   TEXT,
+    own         INTEGER DEFAULT 0,
+    fail_reason TEXT,
+    transient   INTEGER DEFAULT 0,
+    retry_after INTEGER,
+    PRIMARY KEY (gid, link_id)
+);
+```
+
+### 5. Deleted Log Table
+
+Tracks when personal posts are soft-deleted so the mobile app can sync deletions via `/sync/deleted`.
+
+```sql
+CREATE TABLE deleted_log (
+    shortcode   TEXT PRIMARY KEY,
+    deleted_at  TEXT
+);
+```
+
+**Index:**
+- `idx_deleted_log_at` - Deletion timestamp sorting
+
+## Groups Database Tables (`groups.db`)
+
+Managed by `backend/groups/store.py` (`SCHEMA`). Stored records are kept verbatim as received.
+
+| Table | Purpose |
+|---|---|
+| `meta` | Key-value settings (`instance`, `seq`, `name`, `address`, `daily_limit`) |
+| `groups` | Hosted groups (`gid`, `version`, `sig`, cached `view`, `view_seq`, `deleted`, `count`, `caught_up`, `synced_at`) |
+| `records` | Valid signed records (`gid`, `id`, `kind`, `author`, `t`, `link`, `p`, `s`, `seq`, `source`) |
+| `undos` | Links `share` IDs to `undo` record IDs per group |
+| `dropped` | Record IDs permanently dropped (author's own undo or `forget`), refused if seen again |
+| `undone` | Shares marked undone with change sequence (`gid`, `share`, `seq`) |
+| `posts` | Derived post view per link (`gid`, `link`, `body`, `status`, `seq`, `updated`, `waiting_since`) |
+| `blobs` | Group pictures and thumbnails (`hash`, `data`, `added`) |
+| `blob_refs` | Maps group records to referenced blob hashes (`gid`, `record`, `hash`) |
+| `peers` | Per-group replication state for each peer host (`pulled`, `pushed`, `taken`, `working`, `heard`) |
+| `pending` | Records from peer hosts dated more than 10 minutes in the future (held up to a day) |
+| `hits` | Rate-limit counters (`bucket`, `count`, `ends`) |
+| `runs` | Timestamps of analyses started for other members' links (daily limit) |
+| `skips` | Temporary cooldowns for links that failed transiently or came from private sources |
+
+**Indexes:**
+- `idx_records_seq`, `idx_records_kind`, `idx_records_link`, `idx_records_author` on `records`
+- `idx_undone_seq` on `undone`
+- `idx_posts_seq` on `posts`
+- `idx_blob_refs` on `blob_refs`
 
 ## Database Operations
 
@@ -168,6 +226,23 @@ db.get_retry_ready() -> List[dict]
 db.recover_interrupted_items() -> count
 ```
 
+### Group Jobs (`superbrain.db`)
+
+```python
+db.group_jobs() -> List[dict]
+db.add_group_job(gid, link_id, url, own)
+db.update_group_job(gid, link_id, **fields)
+db.remove_group_job(gid, link_id)
+db.drop_group_jobs(gid)
+db.add_group_row(gid, link_id, shortcode, url)
+db.mark_anonymous_group_rows()
+db.fail_group_row(shortcode, reason, retry_after, claim=None, transient=False) -> bool
+db.fail_group_jobs(shortcode, reason, retry_after, transient=False)
+db.drop_orphan_group_rows(running=False)
+db.group_content(shortcode) -> dict | None
+db.ai_content(shortcode) -> dict | None
+```
+
 ### Collections
 
 ```python
@@ -208,12 +283,13 @@ if db.is_connected():
 
 ## Migrations
 
-The database supports automatic migrations for schema updates:
+The library database (`superbrain.db`) applies automatic migrations on startup:
 
 1. **content_type column** - Added for content type support
 2. **thumbnail column** - Added for thumbnail storage
-3. **retry columns** - Added for retry queue support (`retry_after`, `attempts`, `reason`, `content_type`)
-4. **is_hidden column** - Added for soft-delete support
+3. **retry and group columns** - Added to `processing_queue` (`retry_after`, `attempts`, `reason`, `content_type`, `claim`, `force`, `group_only`, `anonymous`, `original_only`)
+4. **is_hidden, in_library, ai_original, private_source columns** - Added to `analyses`
+5. **group_jobs and deleted_log tables** - Created if missing; legacy unreleased group tables are dropped and renamed on startup
 
 ## Data Flow
 

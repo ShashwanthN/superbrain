@@ -7,37 +7,38 @@
 
 ```
 Screens  ──►  Services (TypeScript)  ──►  Your SuperBrain server   (api.ts)
-                 │        │          ──►  Group hubs               (hubApi.ts)
+                 │        │          ──►  Group hosts via outbox   (groupApi.ts)
                  │        └─ localDb.ts: posts and group feeds (SQLite)
                  ▼
           nativeOutbox.ts
                  ▼
-     Outbox (Kotlin, android/)       ──►  Your server and group hubs
+     Outbox (Kotlin, android/)       ──►  Your server and group hosts
 ```
 
-On Android, the Kotlin outbox does all sending of saved links and group shares, and works while the app is closed. The TypeScript side reads, syncs and manages.
+On Android, the Kotlin outbox holds the person's Ed25519 key, signs and verifies `/g/v1` requests and replies, does all sending of saved links and group shares, and works while the app is closed. The TypeScript side reads, syncs and manages.
 
 ## App Screens
 
 | Screen | Purpose | File |
 |--------|---------|------|
 | **HomeScreen** | Main feed showing analyzed posts | `HomeScreen.tsx` |
-| **LibraryScreen** | Browse and manage saved posts | `LibraryScreen.tsx` |
-| **SettingsScreen** | App configuration and sync | `SettingsScreen.tsx` |
+| **LibraryScreen** | Collections, groups, and failed analyses | `LibraryScreen.tsx` |
+| **SettingsScreen** | Server URL, token, profile, blocked people, server hosting | `SettingsScreen.tsx` |
 | **CollectionDetailScreen** | View/edit a collection | `CollectionDetailScreen.tsx` |
 | **PostDetailScreen** | View full post details | `PostDetailScreen.tsx` |
 | **InstagramScreen** | Configure Instagram credentials | `InstagramScreen.tsx` |
-| **AIProviderScreen** | Configure AI provider API keys | `AIProviderScreen.tsx` |
+| **AIProviderScreen** | Configure AI provider API keys and OpenCode models | `AIProviderScreen.tsx` |
 | **DataImportExportScreen** | Import/export data | `DataImportExportScreen.tsx` |
 | **FailedAnalysisScreen** | View failed analyses, retry | `FailedAnalysisScreen.tsx` |
 | **ShareHandlerScreen** | Save panel for shared links: collections, up to 2 groups, undo | `ShareHandlerScreen.tsx` |
 | **RetryQueueScreen** | Failed analyses waiting on the server: analyse again or delete | `RetryQueueScreen.tsx` |
 | **QRScannerScreen** | Scan a server's QR code or a group invite | `QRScannerScreen.tsx` |
-| **AddHubScreen** | Add a group hub and sign in with an email code | `AddHubScreen.tsx` |
-| **HubProfileScreen** | Hub profile, signed-in phones, "Use my server for summaries" | `HubProfileScreen.tsx` |
-| **GroupDetailScreen** | Group feed, members, pin, mute, owner actions | `GroupDetailScreen.tsx` |
-| **AddPeopleScreen** | Find people by handle, make invite links and QR codes | `AddPeopleScreen.tsx` |
-| **GroupRequestsScreen** | Accept, decline or block join requests | `GroupRequestsScreen.tsx` |
+| **ProfileScreen** | Person key setup, name, photo, recovery code, forget shares | `ProfileScreen.tsx` |
+| **ServerHostingScreen** | Server name, public address, daily limit for others' links, hosted groups | `ServerHostingScreen.tsx` |
+| **BlockedPeopleScreen** | View and unblock people blocked on this phone | `BlockedPeopleScreen.tsx` |
+| **GroupDetailScreen** | Group feed, members, hosting switch, pin, mute, owner actions | `GroupDetailScreen.tsx` |
+| **AddPeopleScreen** | Create invite links and QR codes, or send requests to shared contacts | `AddPeopleScreen.tsx` |
+| **GroupRequestsScreen** | Accept, ignore or block join requests | `GroupRequestsScreen.tsx` |
 | **InviteJoinScreen** | Join a group from an invite link | `InviteJoinScreen.tsx` |
 | **SplashScreen** | App startup and initialization | `SplashScreen.tsx` |
 
@@ -47,35 +48,43 @@ On Android, the Kotlin outbox does all sending of saved links and group shares, 
 
 | Module | Purpose | Exports |
 |--------|---------|---------|
-| `api.ts` | Main API communication with backend | ApiService - Full REST client (662 lines) |
+| `api.ts` | Main API communication with backend | ApiService - REST client including `/host` and `/library` (966 lines) |
 | `collections.ts` | Collections management | CRUD operations for saved posts |
-| `notificationService.ts` | Push notifications | Local notification handling |
+| `notificationService.ts` | Notifications | Local Watch Later and group notification handling |
 | `postsCache.ts` | Local posts | Post cache on top of `localDb.ts`. On Android the native outbox does the sending; its own queue then only tracks what is being analysed |
-| `localDb.ts` | SQLite on the phone | Posts, group feeds and sync positions. Transactions run one at a time |
+| `syncService.ts` | Personal sync | Full and delta sync between the backend API and `localDb.ts` |
+| `localDb.ts` | SQLite on the phone | Tables: `posts`, `sync_meta`, `groups`, `group_posts`, `undone_shares`, `group_cursors`, `group_outs`, `group_asks`, `ignored_asks`, `blocked_people` |
 | `nativeOutbox.ts` | Native outbox | Typed interface to the Kotlin module |
-| `outboxBridge.ts` | App and outbox in step | Passes on the server address and token, and handles deliveries and hub sign-outs |
-| `hubs.ts` | Hubs | The hubs you're signed in to. Keys are kept by the native outbox |
-| `hubApi.ts`, `hubTypes.ts` | Hub API client | Separate from `api.ts`, so keys can't go to the wrong place. Contract: `hub/API.md` |
-| `hubAddress.ts` | Address rules | Hub addresses, invite links and deep links |
-| `groupSync.ts` | Group feeds | Fetches changes, one run per hub at a time |
-| `groupLogic.ts` | Group decisions | Pure functions for the panel, feed and undo |
-| `groupPrefs.ts` | Group settings | "Group only by default", pin, mute, last used |
+| `outboxBridge.ts` | App and outbox in step | Keeps server URL, token, and `hostId` synced; handles deliveries |
+| `groups.ts` | Groups service | Identity, profile, create, join, host toggle, invites, leave, forget, `/host` cache |
+| `groupApi.ts`, `groupTypes.ts` | Group host client | `/g/v1` calls through `nativeOutbox.request` (never uses fetch or axios). Contract: `docs/GROUPS_PROTOCOL.md` |
+| `groupAddress.ts` | Address rules | Host addresses, invite links, blob URLs, and deep links |
+| `groupFormat.ts` | Group UI helpers | Photo picking, friendly errors, dates |
+| `groupSync.ts` | Group feeds | Multi-host sync via `POST /g/v1/changes` |
+| `groupLogic.ts` | Group decisions | Pure functions for the panel, feed merging, contacts, and undo |
+| `groupPrefs.ts` | Group settings | "Group only" default, pin, mute, last used |
 | `linkId.ts` | Link IDs | Same rules as the server's `link_checker.py` |
 | `saveOutcome.ts` | Save result | Decides from the `/analyze` reply: accepted, failed or resend |
 | `shareLink.ts` | Shared link | Reads the link from the deep link, decoded once |
+| `qr.ts` | QR generator | Pure TypeScript QR code generator (ISO/IEC 18004) |
+| `taxonomySupport.ts` | Category taxonomy | Optional server-driven category taxonomy helpers |
+| `urlUtils.ts` | URL helper | Platform display name from URL |
+| `uuid.ts` | UUID helper | UUID v4 generator |
 
 ### Native outbox (`android/app/src/main/java/com/superbrain/mobile/outbox/`)
 
 | File | Purpose |
 |------|---------|
-| `Outbox.kt`, `OutboxDb.kt` | Links waiting to be sent, one task per destination |
+| `Outbox.kt`, `OutboxDb.kt` | Links waiting to be sent (`entries` and `deliveries` SQLite tables) |
 | `SendWorker.kt`, `Delivery.kt` | Sends with WorkManager; decides what each reply means |
+| `Hosts.kt`, `Records.kt` | Signed `/g/v1` requests, reply verification, record signing and validation |
+| `Identity.kt`, `Keys.kt` | Ed25519 person key, recovery code, and invite/record signing |
 | `ShareTargets.kt`, `OneTap.kt` | Groups in Android's share sheet, and one-tap shares |
-| `Notices.kt`, `UndoReceiver.kt` | Notifications and the Undo button |
-| `AlertsWorker.kt`, `Alerts.kt` | Checks for new posts and requests about every 15 minutes |
-| `Config.kt`, `Secrets.kt` | Server, hubs and settings; secrets encrypted with the Keystore |
-| `Http.kt`, `LinkParser.kt` | Requests that never follow redirects; link IDs |
-| `OutboxModule.kt`, `OutboxApi.kt` | What TypeScript can call |
+| `Notices.kt`, `UndoReceiver.kt`, `Foreground.kt` | Notifications, Undo button, and foreground state |
+| `AlertsWorker.kt`, `Alerts.kt` | Checks hosts for new posts and requests about every 15 minutes |
+| `Config.kt`, `Secrets.kt` | Server, groups, and settings; secrets encrypted with Android Keystore |
+| `Http.kt`, `LinkParser.kt`, `Photo.kt` | Redirect-free HTTP, link IDs, and photo preparation |
+| `OutboxModule.kt`, `OutboxApi.kt` | React Native bridge exposed to TypeScript |
 
 `ShareActivity.kt`, one folder up, receives shares. Tests: `./gradlew :app:testDebugUnitTest`.
 
@@ -97,10 +106,13 @@ On Android, the Kotlin outbox does all sending of saved links and group shares, 
 
 | Component | Purpose |
 |-----------|---------|
+| `BottomNav.tsx` | Bottom navigation bar |
 | `CustomToast.tsx` | Custom toast notifications |
 | `ConfirmDialog.tsx` | Confirmation dialogs |
-| `HubAvatar.tsx` | Profile and group photos |
+| `GroupAvatar.tsx` | Profile and group photos |
+| `OpenCodeSettings.tsx` | OpenCode plan and model picker |
 | `QrCode.tsx` | QR codes for invites |
+| `UILibrary.tsx` | Shared animated UI components |
 
 ### Theme
 
@@ -260,13 +272,17 @@ getStats(): Promise<DatabaseStats | null>
 ```json
 {
   "@react-native-async-storage/async-storage": "^2.2.0",
-  "@react-navigation/bottom-tabs": "^7.10.1",
   "@react-navigation/native": "^7.1.28",
   "@react-navigation/native-stack": "^7.11.0",
   "axios": "^1.13.4",
   "expo": "~54.0.33",
-  "expo-av": "~16.0.8",
+  "expo-camera": "~17.0.10",
+  "expo-document-picker": "~14.0.8",
+  "expo-file-system": "~19.0.21",
+  "expo-haptics": "~15.0.8",
   "expo-notifications": "^0.32.16",
+  "expo-sharing": "~14.0.8",
+  "expo-sqlite": "~16.0.10",
   "react": "19.1.0",
   "react-native": "0.81.5"
 }
@@ -302,12 +318,15 @@ Share from another app ─► ShareActivity ─┬─ tapped a group ─► OneT
                                                                 │
                              Outbox (stored on the phone first) ◄┘
                                 │                    │
-                POST /analyze (wait: false)     Share to each group's hub
+                POST /analyze (wait: false)     POST /g/v1/records (signed)
                                 ▼                    ▼
-                          Your server ◄── job ──── Hub ──► everyone's group feed
+                          Your server         Any group host ◄── /g/v1/sync ──► Other hosts
+                                                     │
+                                                     ▼
+                                            everyone's group feed
 ```
 
-A link leaves the outbox once its destination confirms it. The phone fetches finished posts with the normal sync, and group feeds with `POST /changes`.
+A link leaves the outbox once its destination confirms it (one host is enough for a group share). The phone fetches finished posts with the normal sync, and group feeds with `POST /g/v1/changes`.
 
 ## Related Areas
 

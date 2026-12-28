@@ -236,7 +236,7 @@ With its access token in `X-API-Key`, as for its other routes:
 | Route | |
 |---|---|
 | `GET /host` | `{id, name, address, daily_limit, groups: [{id, name, members, hosts, synced_at}]}` |
-| `PUT /host` `{name?, address?, daily_limit?}` | Same. An empty `address` goes back to the tunnel's. The server signs an `address` record for each group if the address changed |
+| `PUT /host` `{name?, address?, daily_limit?}` | Same. An empty `address` goes back to the tunnel's. `daily_limit` is 0 to 1000. The server signs an `address` record for each group if the address changed |
 | `POST /host/proof` `{group, person}` | `{server, name, address, proof}`, for a `host` record |
 | `PUT /host/groups/{id}` `{records: [...], peers: [{id, address}]}` | Starts hosting. A new group: `records` has its charter, the owner's profile and `host`. An existing one: the server fetches it from `peers`. Replies when it has the charter, 502 `unreachable` if nobody answered |
 | `DELETE /host/groups/{id}` | Sends what the others don't have yet, then deletes the group here. The phone signs `host` with `on: false` first. 502 `unreachable` if no other host answers; `?force=1` deletes it all the same |

@@ -23,8 +23,9 @@ Welcome to the SuperBrain documentation! This folder contains all detailed guide
 - **[Technical Reference](TECHNICAL_REFERENCE.md)** - Implementation details
 - **[Architecture Diagrams](ARCHITECTURE_DIAGRAMS.md)** - System architecture
 - **[Codebase Audit](CODEBASE_AUDIT.md)** - Complete code analysis
-- **[Groups Design](GROUPS_DESIGN.md)** - What Groups does and how its parts fit (steps 1 to 3 are built)
-- **[Groups Plan](GROUPS_PLAN.md)** - How steps 2 and 3 of Groups were built, and what is left
+- **[Groups Design](GROUPS_DESIGN.md)** - What Groups does and how its parts fit
+- **[Groups Protocol](GROUPS_PROTOCOL.md)** - Exact contract between the app and member servers hosting groups
+- **[Groups Plan](GROUPS_PLAN.md)** - Build plan and decisions for moving Groups off the earlier service (historical)
 
 ### For DevOps/Deployment
 - **[Deployment Guide](DEPLOYMENT.md)** - Production deployment
@@ -94,6 +95,9 @@ superbrain/
     ├── TECHNICAL_REFERENCE.md             ← Developer guide
     ├── ARCHITECTURE_DIAGRAMS.md           ← System design
     ├── CODEBASE_AUDIT.md                  ← Code analysis
+    ├── GROUPS_DESIGN.md                   ← Groups design
+    ├── GROUPS_PROTOCOL.md                 ← Groups protocol v1
+    ├── GROUPS_PLAN.md                     ← Groups build plan (historical)
     │
     ├── QUICK_REFERENCE.md                 ← Quick lookup
     ├── VISUAL_SUMMARY.md                  ← Visual overview

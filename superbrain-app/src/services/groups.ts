@@ -626,7 +626,7 @@ class GroupsService {
    * Turn hosting OFF for a group on the person's own server:
    * sign `host` with `on: false` first, send to the group, then DELETE /host/groups/{id}.
    */
-  public async stopHostingGroup(group: LocalGroupRecord): Promise<void> {
+  public async stopHostingGroup(group: LocalGroupRecord, force = false): Promise<void> {
     const cfg = apiService.getCurrentServerConfig();
     if (!cfg) throw new Error('Connect your own server first.');
     const identity = await this.getIdentity();
@@ -658,7 +658,7 @@ class GroupsService {
     if (ordered.length > 0) {
       await groupApi.sendRecords(ordered, [hostRec]);
     }
-    await apiService.stopHostingGroup(group.id);
+    await apiService.stopHostingGroup(group.id, force);
 
     const nextHosts = group.hosts.filter(h => !(h.id === hostInfo.id && h.person === identity.id));
     await localDb.upsertGroup({ ...group, hosts: nextHosts });

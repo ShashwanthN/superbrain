@@ -1,6 +1,6 @@
 # Groups: design
 
-**Status (2026-12-28):** being rebuilt so that the group's own members host it, with no separate hub. The exact rules are in [GROUPS_PROTOCOL.md](GROUPS_PROTOCOL.md), the build order in [GROUPS_PLAN.md](GROUPS_PLAN.md).
+**Status (2026-12-28):** steps 1 to 3 are built and tested on an emulator with two servers; real phones are still to do. A group's own members host it, with no separate hub. The exact rules are in [GROUPS_PROTOCOL.md](GROUPS_PROTOCOL.md).
 
 Groups let people share what they save. A save goes to your own library and, if you pick one, to a group whose members can all see it. People in a group can have their own SuperBrain server or none.
 
@@ -135,8 +135,8 @@ Phone --personal save--> Your server (if you have one)
 | Step | What | Status |
 |---|---|---|
 | 1 | **Fix first:** token leak, private-address links, lost saves, mismatched web page IDs | Built, needs a real phone; see [section 9](#9-step-1-fixes) |
-| 2 | **Sharing in the app:** share sheet, panel, feeds, "group only", offline sending, undo | Built with the hub; being moved to hosts |
-| 3 | **Groups hosted by members:** several hosts, summaries for everyone in the group | Being built, see [GROUPS_PLAN.md](GROUPS_PLAN.md) |
+| 2 | **Sharing in the app:** share sheet, panel, feeds, "group only", offline sending, undo | Built, needs a real phone |
+| 3 | **Groups hosted by members:** several hosts, summaries for everyone in the group | Built, needs real servers on the internet |
 | 4 | **Hosting a person:** a separate library on a friend's server | Not started |
 | 5 | **Extras:** instant alerts, browser extension | Not started |
 
@@ -144,7 +144,7 @@ Phone --personal save--> Your server (if you have one)
 
 ## 9. Step 1: fixes
 
-These problems exist today and would get worse once other people's links and accounts are involved. The work is on the `fix/groups-prerequisites` branch.
+These problems existed before Groups and would have got worse once other people's links were involved.
 
 | # | Problem | Fix | Status |
 |---|---|---|---|
@@ -161,7 +161,7 @@ These problems exist today and would get worse once other people's links and acc
 
 ### How the phone knows a link is safe
 
-Every `/analyze` response for a valid link carries two headers:
+Every `/analyze` response for a valid link carries three headers:
 
 | Header | Value |
 |---|---|

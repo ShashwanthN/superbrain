@@ -105,8 +105,8 @@ const ServerHostingScreen = ({ navigation }: Props) => {
     }
 
     const parsedLimit = Number(dailyLimit.trim());
-    if (!Number.isInteger(parsedLimit) || parsedLimit < 0 || parsedLimit > 500) {
-      setFormError('Daily limit must be a whole number from 0 to 500.');
+    if (!Number.isInteger(parsedLimit) || parsedLimit < 0 || parsedLimit > 1000) {
+      setFormError('Daily limit must be a whole number from 0 to 1000.');
       return;
     }
 

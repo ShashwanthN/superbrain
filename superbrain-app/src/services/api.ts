@@ -942,12 +942,13 @@ class ApiService {
     );
   }
 
-  async stopHostingGroup(groupId: string): Promise<void> {
+  /** Answers 502 when no other host could be reached, unless `force`. */
+  async stopHostingGroup(groupId: string, force = false): Promise<void> {
     const headers = await this.getHeaders();
     const baseUrl = await this.getBaseUrl();
     await axios.delete(
       `${baseUrl}/host/groups/${encodeURIComponent(groupId)}`,
-      { headers, timeout: 30000 },
+      { headers, timeout: 30000, params: force ? { force: true } : undefined },
     );
   }
 
