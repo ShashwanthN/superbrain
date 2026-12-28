@@ -1,0 +1,156 @@
+# Hub API, version 1
+
+The contract between the hub, the phone app and SuperBrain servers. Change this file first, then the code. What Groups does is in [GROUPS_DESIGN.md](../docs/GROUPS_DESIGN.md).
+
+## Basics
+
+- Anyone can run a hub. A phone can be signed in to several; accounts, groups and IDs belong to one hub and mean nothing on another. The app identifies a hub by its origin (`https://hub.example.com`).
+- All routes are under `/v1` and use JSON, unless stated otherwise. Unknown request fields are ignored.
+- IDs are UUID strings. Times are UTC, ISO 8601, ending in `Z`.
+- `Authorization: Bearer <key>`. Phone keys start with `sbu_`, server keys with `sbs_`. Each kind is refused on the other's routes (401 `unauthorized`).
+- Errors: `{"error": {"code": "handle_taken", "message": "Human-readable text"}}`.
+
+| Status | Code | When |
+|---|---|---|
+| 401 | `unauthorized` | Key missing, wrong or revoked: the app signs out of this hub |
+| 403 | `forbidden` | You can see it but may not do this |
+| 404 | `not_found` | Doesn't exist, **or you're not allowed to know it does** |
+| 422 | `invalid` | Bad input (more specific codes below) |
+| 429 | `slow_down` | With a `Retry-After` header in seconds |
+
+A group is 404 to everyone outside it, on every route.
+
+### Objects
+
+```
+Person  {id, handle|null, name, photo_url|null}
+Me      Person + {email, is_public, created_at}
+Group   {id, name, photo_url|null, role: "owner"|"member", member_count, owner: Person, created_at}
+Request {id, group: {id, name, photo_url, member_count}, from: Person, to: Person, created_at, expires_at}
+Post    {id, group_id, link_id, url, title|null, summary|null, tags: [], category|null,
+         content_type: "instagram"|"youtube"|"webpage", thumbnail_url|null,
+         status: "waiting"|"ready"|"failed", analysed_by|null,
+         sharers: [{person: Person, shared_at}], created_at, updated_at}
+```
+
+## Hub
+
+`GET /v1/hub`, no key: `{name, api_version: 1, signup: "closed"|"open"}`
+
+## Sign-in
+
+| Route | Body | Reply |
+|---|---|---|
+| `POST /auth/code` | `{email, invite?}` | 202 `{}`, always the same reply |
+| `POST /auth/verify` | `{email, code, device_name, invite?}` | 200 `{key, user: Me, is_new}`; 401 `code_invalid` |
+| `DELETE /auth/session` | | 204, revokes this key |
+
+- Codes: 6 digits, 10 minutes, 5 tries, one use. Asking again replaces the old code. Limited per email and per address.
+- With `signup: "closed"`, a new account needs a valid `invite` code or an allowed email address. Otherwise no email is sent, and the reply is still 202.
+- Signing in doesn't join the invite's group. The app calls join next.
+
+## Me
+
+| Route | Notes |
+|---|---|
+| `GET /me` | `Me` |
+| `PATCH /me` `{handle?, name?, is_public?}` | Handle is `[a-z0-9_]{3,20}`. 409 `handle_taken`. Going public without a handle: 422 `handle_required` |
+| `PUT /me/photo` (multipart `file`), `DELETE /me/photo` | `Me` |
+| `GET /me/devices`, `DELETE /me/devices/{id}` | `{devices: [{id, name, current, last_seen}]}`; 204 |
+| `GET /me/export` | Everything the hub holds about you |
+| `DELETE /me` `{confirm: "DELETE"}` | 204. 409 `owns_groups` with `groups: [{id, name}]` in `error` if you own groups with other members. Groups with only you in them are deleted |
+
+A new account has `name` set to the part of the email before the @, no handle, and is private. An email address is only ever shown to its owner.
+
+## People
+
+| Route | Notes |
+|---|---|
+| `GET /people?handle=ash` | Public profiles whose handle starts with this (3 letters or more), 20 at most: `{people: [Person]}`. Never you, or anyone blocked in either direction |
+| `GET /blocks`, `PUT /blocks/{user_id}`, `DELETE /blocks/{user_id}` | `{people: [Person]}`; 204; 204. Blocking also ends open requests between you |
+
+## Groups
+
+| Route | Who | Notes |
+|---|---|---|
+| `POST /groups` `{name}` | | 201 `Group`. Name is 1 to 50 characters |
+| `GET /groups` | | `{groups: [Group]}` |
+| `GET /groups/{id}` | Member | `Group` |
+| `PATCH /groups/{id}` `{name}`, `PUT` and `DELETE /groups/{id}/photo` | Owner | `Group` |
+| `DELETE /groups/{id}` | Owner | 204 |
+| `GET /groups/{id}/members` | Member | `{members: [{person, role, joined_at}]}` |
+| `DELETE /groups/{id}/members/{user_id}` | Owner, or yourself to leave | 204. Owner leaving: 409 `owner_must_hand_over` |
+| `POST /groups/{id}/owner` `{user_id}` | Owner | `Group`. The new owner must be a member |
+
+At most 100 members per group and 50 groups per person (409 `group_full`, 409 `too_many_groups`).
+
+## Joining
+
+| Route | Notes |
+|---|---|
+| `POST /groups/{id}/requests` `{user_id}` | Any member. 201 `Request`, or 200 with the open one. 409 `already_member`. A private profile, or someone who blocked you: 404 |
+| `GET /requests` | `{incoming: [Request], sent: [Request]}`, open ones only |
+| `POST /requests/{id}/accept` | `Group` |
+| `POST /requests/{id}/decline`, `DELETE /requests/{id}` | 204. Decline is for the person asked, delete for the sender |
+| `POST /groups/{id}/invites` | Any member. 201 `{id, code, url, expires_at}`. The code is only shown here |
+| `GET /groups/{id}/invites` | `{invites: [{id, created_by: Person, expires_at}]}`: yours, or all of them for the owner |
+| `DELETE /groups/{id}/invites/{id}` | 204. Its creator or the owner |
+| `GET /invites/{code}`, no key | `{group: {name, photo_url, member_count}, invited_by: {name}, expires_at}`; 404 `invite_invalid` |
+| `POST /invites/{code}/join` | `Group`, also if you're already in it. 403 `removed_from_group` |
+
+- Requests last 14 days, invites 7. An invite stops working when its creator leaves.
+- Someone the owner removed can only come back through a request from the owner.
+- `GET /i/{code}` (not under `/v1`) is the link people share: a small page naming the group, with a button to `superbrain://invite?hub=<origin>&code=<code>`.
+
+## Images
+
+`photo_url` and `thumbnail_url` are full URLs under `/v1/images/`, with long random names and no key needed. Uploads: JPEG, PNG or WebP, 5 MB at most. The hub re-encodes every image, which also strips location data.
+
+## Sharing
+
+| Route | Notes |
+|---|---|
+| `PUT /shares/{share_id}` `{url, title?, group_ids: [1 or 2]}` | 200 `{posts: [Post], skipped: [group_id]}` |
+| `DELETE /shares/{share_id}` | 204, always. Undo |
+| `DELETE /posts/{id}` | 204. The owner removes the post. A sharer removes their own share, and the post goes when nobody is left. Others: 403 |
+| `POST /posts/{id}/retry` | `Post`. Any member, only when `failed` |
+
+- The phone makes `share_id`. Sending the same one again gives the same result and changes nothing.
+- An undo can arrive before its share. The hub remembers it, and the share then does nothing (200, `posts: []`).
+- Groups you're no longer in are listed in `skipped`; the rest still go through. A share that only has skipped groups is still 200, so the phone stops retrying.
+- `link_id` follows `validate_link` in `backend/core/link_checker.py`, without opening short links. `shared/link_ids.json` holds the examples all three programs are tested against.
+- One post per `link_id` in a group. A second person sharing it is added to `sharers`.
+- Not a web link, or a private or local address: 422 `link_not_allowed`. **The hub never opens a shared link.**
+
+### Changes
+
+`POST /changes` `{cursors: {group_id: number}}`
+
+```
+{groups: [Group],                          every group you're in
+ posts: [Post],                            new or changed
+ deleted: [{group_id, post_id}],
+ cursors: {group_id: number},              send these next time
+ more: bool,                               ask again now
+ incoming_requests: number}
+```
+
+- A group missing from `cursors` starts from the beginning. At most 200 posts per reply.
+- The phone deletes local groups that aren't in `groups`.
+- Every change to a group's posts raises that group's counter in the same transaction, so none can be missed.
+
+## Servers
+
+| Route | Key | Notes |
+|---|---|---|
+| `POST /servers` `{name}` | Phone | 201 `{id, name, key}`. The key is only shown here |
+| `GET /servers`, `DELETE /servers/{id}` | Phone | `{servers: [{id, name, last_seen}]}`; 204 |
+| `POST /jobs/claim` `{wait: 0 to 25}` | Server | 200 `{id, url, link_id, attempt, lease_until}`, or 204 after `wait` seconds with no work |
+| `POST /jobs/{id}/renew` | Server | `{lease_until}`; 409 `lease_lost` |
+| `POST /jobs/{id}/result` | Server | Multipart: `result`, JSON `{link_id, title, summary, tags, category, content_type}`, and an optional `thumbnail` file. 204; 409 `lease_lost` |
+| `POST /jobs/{id}/fail` `{reason, retry: bool}` | Server | 204; 409 `lease_lost` |
+
+- A server gets jobs for posts its owner has shared. It sees nothing else.
+- A lease lasts 15 minutes. After 3 attempts, or `retry: false`, the post is `failed`.
+- If the result's `link_id` differs (a short link), the post takes the new one. If the group already has that link, the two posts merge.
+- `analysed_by` is the server's name.

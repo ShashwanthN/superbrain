@@ -161,8 +161,8 @@ Thumbnails are copied to the hub, because members can't rely on reaching the sha
 | Step | What | Status |
 |---|---|---|
 | 1 | **Fix first:** token leak, private-address links, lost saves, mismatched web page IDs | Built, needs a phone test; see [section 9](#9-step-1-fixes) |
-| 2 | **Hub:** accounts, profiles, groups and requests | Not started |
-| 3 | **Sharing:** Android share sheet, app panel, group feed and "group only" | Not started |
+| 2 | **Hub:** accounts, profiles, groups and requests | Planned, see [GROUPS_PLAN.md](GROUPS_PLAN.md) |
+| 3 | **Sharing:** Android share sheet, app panel, group feed and "group only" | Planned, see [GROUPS_PLAN.md](GROUPS_PLAN.md) |
 | 4 | **Load sharing:** jobs, helper servers and daily limits | Not started |
 | 5 | **Hosting:** separate libraries per person, Server ID and approval | Not started |
 | 6 | **Extras:** more notifications, reporting and the browser extension | Not started |
@@ -185,6 +185,8 @@ These problems exist today and would get worse once other people's links and acc
 | 6 | Links shared while offline are never resent: nothing adds to the resend queue | Store the link before sending it; remove it only once the server confirms | Done, needs a phone test |
 | 7 | Web pages get different IDs on the phone and the server, so they can go missing from collections | Same ID method on both, the server's ID wins, and old collections are repaired | Done, needs a phone test |
 | 8 | Re-analysing a post deletes the old version first, so a failed re-analysis can lose the post | Keep the old version until the new one is saved | To do |
+| 9 | With several server processes (Docker's default is 4), one that starts up takes over analyses the others are still running | Only requeue work whose process is gone, and run one queue worker | To do |
+| 10 | Resetting the access token changes it in one server process only, so the old token keeps working in the others | Read the token from one shared place | To do |
 
 ### How the phone knows a link is safe
 
