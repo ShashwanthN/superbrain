@@ -155,6 +155,7 @@ At most 100 members per group and 50 groups per person (409 `group_full`, 409 `t
 - A server gets jobs for posts its owner has shared. It sees nothing else.
 - A lease lasts 15 minutes. After 3 attempts, or `retry: false`, the post is `failed`.
 - If the result's `link_id` differs (a short link), the post takes the new one. If the group already has that link, the two posts merge.
+- In a result, `result` is a plain form field and only `thumbnail` is a file. The hub cuts text that is too long: title 300, summary 20,000, 30 tags of 60, category 60.
 - `analysed_by` is the server's name.
 
 ## Your own SuperBrain server
@@ -171,4 +172,4 @@ These routes are on the SuperBrain server, not the hub, and take its access toke
 - To link: the phone calls `POST /servers` on the hub, then `PUT /hubs` here with the key it got. To unlink: `DELETE /hubs` here, then `DELETE /servers/{id}` on the hub.
 - `origin` is `https://`, or `http://` for a private or local address only.
 - "Group only" needs nothing here: the phone shares to the hub and doesn't call `/analyze`. The job arrives like any other, and its post stays out of the library.
-- `POST /library` never overwrites a post the server already has; it only puts it in the library.
+- `POST /library` never overwrites a post the server already has; it only puts it in the library. A post saved without a summary is analysed if a job for it comes in, but your copy stays as it was.

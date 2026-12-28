@@ -143,6 +143,9 @@ superbrain/
 │   │   ├── database.py           # SQLite (WAL mode) — posts, queue, collections
 │   │   ├── link_checker.py       # URL validator (Instagram / YouTube / web)
 │   │   ├── url_guard.py          # Blocks downloads from private network addresses
+│   │   ├── hub_client.py         # Takes analysis jobs from group hubs
+│   │   ├── thumbnails.py         # Small copies of thumbnails for groups
+│   │   ├── process_lock.py       # Locks between server processes
 │   │   └── category_manager.py   # Category normalisation & deduplication
 │   ├── analyzers/
 │   │   ├── visual_analyze.py     # Vision analysis (frame extraction + AI)
@@ -651,10 +654,14 @@ All endpoints require the `X-API-Key` header with the Access Token.
 | `GET` | `/queue-status` | Current processing and queue state |
 | `GET` | `/queue/retry` | Items scheduled for automatic retry |
 | `POST` | `/queue/retry/flush` | Force-promote retry items to active queue |
+| `GET`, `PUT`, `DELETE` | `/hubs` | Group hubs this server analyses links for. Never returns a hub's key |
+| `POST` | `/library` | Save a group's post without running the AI |
 | `GET` | `/settings/opencode` | OpenCode models and current choice (`?plan=zen\|go`, `?refresh=true`) |
 | `PUT` | `/settings/opencode` | Choose the OpenCode plan, text model and vision model |
 | `GET` | `/ping` | Connectivity check |
 | `GET` | `/health` | Health check with system info |
+
+Posts analysed only for a group stay out of your library: lists, search, stats and export don't show them.
 
 > Interactive API docs are available at `http://localhost:5000/docs` (Swagger UI) and `/redoc`.
 

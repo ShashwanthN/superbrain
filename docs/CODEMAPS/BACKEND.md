@@ -52,6 +52,9 @@
 | `url_guard.py` | `safe_get`: downloads untrusted URLs, public addresses only | `core/` |
 | `model_router.py` | AI model routing | `core/` |
 | `opencode.py` | OpenCode provider | `core/` |
+| `hub_client.py` | Takes analysis jobs from group hubs and sends results | `core/` |
+| `thumbnails.py` | Small thumbnail copies for groups | `core/` |
+| `process_lock.py` | Locks between server processes | `core/` |
 | `category_manager.py` | Category management | `core/` |
 
 ### Analyzers
@@ -200,6 +203,18 @@ PUT /post/{shortcode}
   - Update post metadata
   - Body: { category?, title?, summary? }
   - Auth: X-API-Key header
+```
+
+### Groups
+
+```
+GET, PUT, DELETE /hubs
+  - Hubs this server analyses links for (key never returned)
+
+POST /library
+  - Save a group's post without running the AI
+
+Details: hub/API.md
 ```
 
 ### Settings Endpoints

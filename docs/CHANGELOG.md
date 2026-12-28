@@ -11,6 +11,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **OpenCode Provider**: Use OpenCode Zen or Go for summaries and image analysis. Choose the plan and models, and refresh the model list, under Settings → AI Providers.
 - **CLI status Command**: Run 'superbrain-server status' (or 'update') to show server QR code and URLs instantly and safely without crashing on startup port conflicts.
 - **Mobile Retry Queue Screen**: A dedicated screen in Settings to see failed analyses, allowing you to directly delete stuck processing items using a new 'DELETE /queue/{shortcode}' endpoint.
+- **Groups (server)**: Link your server to a group hub and it analyses the links you share there. Those posts stay out of your library unless you save them. Edited text is never sent, only the AI's original.
 - **Analyze Without Waiting**: `/analyze` accepts `"wait": false` to queue a link and answer at once.
 
 ### Security

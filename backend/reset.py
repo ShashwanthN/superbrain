@@ -169,6 +169,20 @@ def reset_setup_flag():
     """Always called as part of full reset — re-triggers the start.py wizard."""
     _remove_file(SETUP_DONE, "setup flag (.setup_done)")
 
+def _remove_hub_keys(path):
+    """A backup must not carry the keys of linked hubs."""
+    import sqlite3
+    conn = sqlite3.connect(path)
+    try:
+        conn.execute("PRAGMA secure_delete = ON")
+        with conn:
+            for table in ("hub_links", "hub_jobs"):
+                if conn.execute("SELECT 1 FROM sqlite_master WHERE name = ?", (table,)).fetchone():
+                    conn.execute(f"DELETE FROM {table}")
+        conn.execute("VACUUM")
+    finally:
+        conn.close()
+
 def export_database():
     h1("Backup — Export Database")
     info("This creates a safe backup of your database without deleting anything.")
@@ -186,6 +200,7 @@ def export_database():
     
     try:
         shutil.copy2(DB_FILE, backup_path)
+        _remove_hub_keys(backup_path)
         ok(f"Database backed up to: {BOLD}{backup_name}{RESET}")
         info(f"Size: {backup_path.stat().st_size / (1024*1024):.1f} MB")
         info(f"Restore by copying this file back to: {BOLD}superbrain.db{RESET}")

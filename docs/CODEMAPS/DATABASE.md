@@ -34,7 +34,9 @@ CREATE TABLE analyses (
     visual_analysis     TEXT,
     audio_transcription TEXT,
     text_analysis       TEXT,
-    is_hidden           INTEGER DEFAULT 0  -- soft delete
+    is_hidden           INTEGER DEFAULT 0, -- soft delete
+    in_library          INTEGER DEFAULT 1, -- 0: analysed only for a group
+    ai_original         TEXT           -- AI text before the owner's edits ('': unknown)
 );
 ```
 
@@ -62,6 +64,7 @@ CREATE TABLE processing_queue (
     content_type TEXT,
     claim       TEXT,     -- which process is analysing it
     force       INTEGER DEFAULT 0  -- redo a post that already has a result
+    -- also hub_only and original_only, for group jobs
 );
 ```
 
@@ -87,6 +90,11 @@ CREATE TABLE collections (
 
 **Default Collection:**
 - `default_watch_later` - Auto-created "Watch Later" collection
+
+### 4. Hub Tables
+
+- `hub_links` - Linked group hubs, with their secret keys (never exported)
+- `hub_jobs` - Jobs taken from a hub and not yet reported back
 
 ## Database Operations
 

@@ -1,6 +1,6 @@
 # Groups: design and build plan
 
-**Status:** design agreed on 2026-12-28. Step 1 (fixes) is built but still needs testing on a phone. No Groups code exists yet.
+**Status:** design agreed on 2026-12-28. Step 1 (fixes) is built but still needs testing on a phone. Steps 2 and 3 are being built; see [GROUPS_PLAN.md](GROUPS_PLAN.md).
 
 Groups let people share what they save. A save goes to your own library and, if you pick one, to a group whose members can all see it. People in a group can have their own SuperBrain server, use a friend's, or have none.
 
