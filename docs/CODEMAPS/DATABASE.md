@@ -139,8 +139,11 @@ db.get_queue() -> List[dict]
 # Get processing
 db.get_processing() -> List[str]
 
-# Mark processing
-db.mark_processing(shortcode)
+# Claim a processing slot (False if none is free)
+db.mark_processing(shortcode, url, max_concurrent=1) -> bool
+
+# Get one row, whatever its status
+db.get_queue_item(shortcode) -> dict | None
 
 # Remove from queue
 db.remove_from_queue(shortcode)

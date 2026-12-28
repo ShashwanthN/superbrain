@@ -39,7 +39,7 @@
 ✅ **Share Integration**: Deep linking from any app  
 ✅ **Sync**: Cloud-optional (self-hosted only)  
 ✅ **Notifications**: Watch Later reminders with action buttons  
-✅ **Offline**: Posts available locally (read-only)  
+✅ **Offline**: Posts available locally; shared links are sent when back online  
 
 ### Deployment
 ✅ **Docker**: Single container, configurable volumes  
@@ -178,6 +178,7 @@ post_ids TEXT                  -- JSON array of shortcodes
 | Endpoint | Method | Purpose |
 |----------|--------|---------|
 | `/analyze` | POST | Queue content analysis |
+| `/analysis-status/{id}` | GET | Where a submitted link is |
 | `/caption` | GET | Instagram caption + metadata |
 | `/cache/{id}` | GET | Retrieve cached analysis |
 

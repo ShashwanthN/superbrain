@@ -142,6 +142,7 @@ superbrain/
 │   │   ├── opencode.py           # OpenCode provider: model list, saved choice, requests
 │   │   ├── database.py           # SQLite (WAL mode) — posts, queue, collections
 │   │   ├── link_checker.py       # URL validator (Instagram / YouTube / web)
+│   │   ├── url_guard.py          # Blocks downloads from private network addresses
 │   │   └── category_manager.py   # Category normalisation & deduplication
 │   ├── analyzers/
 │   │   ├── visual_analyze.py     # Vision analysis (frame extraction + AI)
@@ -177,8 +178,11 @@ superbrain/
     │   │   ├── FailedAnalysisScreen.tsx
     │   │   └── SplashScreen.tsx
     │   ├── services/
-    │   │   ├── api.ts                  # Axios client + offline queue & retry
-    │   │   ├── postsCache.ts           # AsyncStorage cache + pending mutations
+    │   │   ├── api.ts                  # Axios client
+    │   │   ├── postsCache.ts           # AsyncStorage cache + links and edits waiting to be sent
+    │   │   ├── linkId.ts               # Link IDs, same rules as link_checker.py
+    │   │   ├── saveOutcome.ts          # Decides if the server has a link or it must be resent
+    │   │   ├── shareLink.ts            # Reads the shared link from the deep link
     │   │   ├── collections.ts          # Collection CRUD + offline sync
     │   │   └── notificationService.ts  # Watch Later scheduling + channels
     │   ├── components/
@@ -630,7 +634,8 @@ All endpoints require the `X-API-Key` header with the Access Token.
 
 | Method | Endpoint | Description |
 |---|---|---|
-| `POST` | `/analyze` | Submit a URL for analysis (queued if busy) |
+| `POST` | `/analyze` | Submit a URL for analysis (queued if busy). Links to private or local network addresses are refused |
+| `GET` | `/analysis-status/{shortcode}` | `complete`, `processing`, `queued`, `retry` or `not_found` |
 | `GET` | `/cache/{shortcode}` | Retrieve cached analysis by shortcode |
 | `GET` | `/recent` | List recent analyses |
 | `GET` | `/search` | Full-text search across posts |

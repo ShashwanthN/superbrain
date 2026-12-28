@@ -360,10 +360,10 @@ raise HTTPException(401, "Invalid API key")
 # 404 Not Found
 raise HTTPException(404, "Post not found")
 
-# 503 Service Unavailable (Queue full)
+# 503 Service Unavailable (busy: the link is queued and will be analyzed)
 raise HTTPException(
     503,
-    "Request queued. Try again in 30 seconds."
+    "Server busy analyzing 1 post. Your request is queued (position: 1). ..."
 )
 
 # 500 Internal Server Error

@@ -49,6 +49,7 @@
 | `main.py` | Content analysis orchestrator | Root |
 | `database.py` | MongoDB operations | `core/` |
 | `link_checker.py` | URL validation & type detection | `core/` |
+| `url_guard.py` | `safe_get`: downloads untrusted URLs, public addresses only | `core/` |
 | `model_router.py` | AI model routing | `core/` |
 | `opencode.py` | OpenCode provider | `core/` |
 | `category_manager.py` | Category management | `core/` |

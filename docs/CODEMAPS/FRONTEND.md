@@ -57,7 +57,10 @@
 | `api.ts` | Main API communication with backend | ApiService - Full REST client (662 lines) |
 | `collections.ts` | Collections management | CRUD operations for saved posts |
 | `notificationService.ts` | Push notifications | Local notification handling |
-| `postsCache.ts` | Local caching | AsyncStorage-based post cache |
+| `postsCache.ts` | Local caching | Post cache, plus links resent until the server has them |
+| `linkId.ts` | Link IDs | Same rules as the server's `link_checker.py` |
+| `saveOutcome.ts` | Save result | Decides from the `/analyze` reply: accepted, failed or resend |
+| `shareLink.ts` | Shared link | Reads the link from the deep link, decoded once |
 
 ### Types
 
