@@ -18,6 +18,8 @@ import { RootStackParamList } from '../../App';
 import { colors } from '../theme/colors';
 import apiService from '../services/api';
 import postsCache from '../services/postsCache';
+import { parseLink } from '../services/linkId';
+import { latestSharedText } from '../services/shareLink';
 import { collectionsService } from '../services/collections';
 import { sendImmediateWatchLaterNotification, sendImmediateSavedNotification } from '../services/notificationService';
 import { Post, Collection } from '../types';
@@ -31,6 +33,7 @@ const { width } = Dimensions.get('window');
 
 const ShareHandlerScreen = ({ route, navigation }: Props) => {
   const [url, setUrl] = useState<string | null>(null);
+  const [shareId, setShareId] = useState(0); // reprocess even if the same URL arrives
   const [processing, setProcessing] = useState(true);
   const [post, setPost] = useState<Post | null>(null);
   const [error, setError] = useState<string | null>(null);
@@ -53,38 +56,13 @@ const ShareHandlerScreen = ({ route, navigation }: Props) => {
       setIsSaving(false);
       setShowCollections(false);
 
-      // Try to get URL from route params first
-      if (route.params?.url) {
-        const decodedUrl = decodeURIComponent(route.params.url);
-        setUrl(decodedUrl);
-        return;
-      }
+      // The raw deep link first: route params have been URL-decoded more than once
+      const shared =
+        (await latestSharedText()) || route.params?.url || (await Linking.getInitialURL());
 
-      // Otherwise get from initial URL (share intent)
-      const initialUrl = await Linking.getInitialURL();
-      
-      if (initialUrl) {
-        // Extract the actual URL from query param if it exists
-        const parsed = Linking.parse(initialUrl);
-        
-        if (parsed.queryParams?.url) {
-          const sharedUrl = decodeURIComponent(parsed.queryParams.url as string);
-          setUrl(sharedUrl);
-        } else if (parsed.queryParams?.text) {
-          // Handle text content from share intent
-          const textContent = decodeURIComponent(parsed.queryParams.text as string);
-          // Extract Instagram URL from text
-          const urlMatch = textContent.match(/(https?:\/\/[^\s]+)/);
-          if (urlMatch) {
-            setUrl(urlMatch[0]);
-          } else {
-            setUrl(textContent);
-          }
-        } else if (initialUrl.includes('instagram.com')) {
-          setUrl(initialUrl);
-        } else {
-          setUrl(initialUrl);
-        }
+      if (shared) {
+        setUrl(shared);
+        setShareId(id => id + 1);
       } else {
         console.error('ShareHandler - No URL found');
         setError('No URL to process');
@@ -101,53 +79,9 @@ const ShareHandlerScreen = ({ route, navigation }: Props) => {
     if (url) {
       handleUrl();
     }
-  }, [url]);
+  }, [url, shareId]);
 
   // ── URL type helpers ──────────────────────────────────────────────────────
-
-  const detectUrlType = (u: string): 'instagram' | 'youtube' | 'webpage' => {
-    if (/instagram\.com|instagr\.am/.test(u)) return 'instagram';
-    if (/(?:youtube\.com|youtu\.be)/.test(u)) return 'youtube';
-    return 'webpage';
-  };
-
-  const extractYouTubeVideoId = (u: string): string | null => {
-    const patterns = [
-      /[?&]v=([A-Za-z0-9_-]{11})/,
-      /youtu\.be\/([A-Za-z0-9_-]{11})/,
-      /\/(?:embed|shorts|live)\/([A-Za-z0-9_-]{11})/,
-    ];
-    for (const p of patterns) {
-      const m = u.match(p);
-      if (m) return m[1];
-    }
-    return null;
-  };
-
-  /** Generate a frontend-side shortcode that mirrors the backend's convention. */
-  const buildShortcode = (u: string, type: string, ytId: string | null): string | null => {
-    if (type === 'instagram') {
-      const patterns = [
-        /instagram\.com\/(?:p|reel|reels|tv)\/([A-Za-z0-9_-]+)/,
-      ];
-      for (const p of patterns) {
-        const m = u.match(p);
-        if (m) return m[1];
-      }
-      return null;
-    }
-    if (type === 'youtube' && ytId) return `YT_${ytId}`;
-    // Webpage: deterministic FNV-1a hash → 16 hex chars (mirrors WP_ prefix)
-    const clean = u.toLowerCase().replace(/\/$/, '');
-    let h = 2166136261;
-    for (let i = 0; i < clean.length; i++) {
-      h ^= clean.charCodeAt(i);
-      h = Math.imul(h, 16777619) >>> 0;
-    }
-    let h2 = h ^ 0xdeadbeef;
-    h2 = Math.imul(h2, 16777619) >>> 0;
-    return `WP_${h.toString(16).padStart(8, '0')}${h2.toString(16).padStart(8, '0')}`;
-  };
 
   const buildThumbnailUrl = (type: string, shortcode: string, ytId: string | null, sourceUrl: string): string => {
     if (type === 'youtube' && ytId)
@@ -167,23 +101,6 @@ const ShareHandlerScreen = ({ route, navigation }: Props) => {
 
   // ── Main URL handler ──────────────────────────────────────────────────────
 
-  const extractShortcode = (instagramUrl: string): string | null => {
-    // Handle various Instagram URL formats
-    const patterns = [
-      /instagram\.com\/p\/([A-Za-z0-9_-]+)/,
-      /instagram\.com\/reel\/([A-Za-z0-9_-]+)/,
-      /instagram\.com\/tv\/([A-Za-z0-9_-]+)/,
-    ];
-
-    for (const pattern of patterns) {
-      const match = instagramUrl.match(pattern);
-      if (match && match[1]) {
-        return match[1];
-      }
-    }
-    return null;
-  };
-
   const fetchInstagramCaption = async (shortcode: string): Promise<string> => {
     try {
       // Call backend endpoint to get caption
@@ -199,12 +116,6 @@ const ShareHandlerScreen = ({ route, navigation }: Props) => {
     return 'Instagram Post';
   };
 
-  const handleInstagramUrl = async () => {
-    if (!url) return;
-    // Legacy alias kept for any residual calls
-    return handleUrl();
-  };
-
   const handleUrl = async () => {
     if (!url) {
       return;
@@ -213,9 +124,8 @@ const ShareHandlerScreen = ({ route, navigation }: Props) => {
     try {
       setError(null);
 
-      const urlType = detectUrlType(url);
-      const ytId = urlType === 'youtube' ? extractYouTubeVideoId(url) : null;
-      const shortcode = buildShortcode(url, urlType, ytId);
+      const link = parseLink(url);
+      const { shortcode, contentType: urlType } = link;
 
       if (!shortcode) {
         setError('Could not parse this URL');
@@ -223,7 +133,7 @@ const ShareHandlerScreen = ({ route, navigation }: Props) => {
         return;
       }
 
-      const thumbnailUrl = buildThumbnailUrl(urlType, shortcode, ytId, url);
+      const thumbnailUrl = buildThumbnailUrl(urlType, shortcode, link.videoId, link.url);
       const defaultTitle =
         urlType === 'youtube' ? 'YouTube Video' :
         urlType === 'webpage' ? 'Website' :
@@ -231,7 +141,7 @@ const ShareHandlerScreen = ({ route, navigation }: Props) => {
 
       const tempPost: Post = {
         shortcode,
-        url,
+        url: link.url,
         username: '',
         title: 'Loading...',
         summary: '',
@@ -257,7 +167,7 @@ const ShareHandlerScreen = ({ route, navigation }: Props) => {
           setPost(prev => prev ? { ...prev, title: defaultTitle } : null);
         });
       } else if (urlType === 'webpage') {
-        fetch(url)
+        fetch(link.url)
           .then(res => res.text())
           .then(html => {
             const titleMatch = html.match(/<title[^>]*>([^<]+)<\/title>/im);
@@ -311,162 +221,56 @@ const ShareHandlerScreen = ({ route, navigation }: Props) => {
     }
   }, [showCollections]);
 
-  const handleAddToCollection = async (collectionId: string) => {
-    if (isSaving) return;
-    
-    try {
-      setIsSaving(true);
-      
-      if (url && post) {
-        const shortcode = post.shortcode; // already computed correctly for all URL types
-        if (shortcode) {
-          // Mark as analyzing in cache
-          postsCache.markAsAnalyzing(shortcode);
-          
-          // Create placeholder post and add to cache immediately
-          const placeholderPost: Post = {
-            ...post,
-            shortcode,
-            processing: true,
-          };
-          
-          // Add placeholder to cache so it appears in feed
-          const cachedPosts = await postsCache.getCachedPosts() || [];
-          const updatedPosts = [placeholderPost, ...cachedPosts.filter(p => p.shortcode !== shortcode)];
-          await postsCache.savePosts(updatedPosts);
-          
-          await collectionsService.addPostToCollection(collectionId, shortcode);
+  /** Queue the link, show its placeholder, add it to the collection, then send it. */
+  const saveShare = async (collectionId?: string) => {
+    if (!post) return;
+    const { shortcode } = post;
 
-          // Fire instant + daily notifications for Watch Later adds;
-          // fire instant "Saved" notification for all other collections
-          if (collectionId === 'default_watch_later') {
-            sendImmediateWatchLaterNotification(placeholderPost).catch(() => {});
-          }
-          // Non-Watch-Later saves: NO instant notification.
-          // Notification fires after analysis completes (see .then() below).
+    // Stored before anything is sent: the app may exit before the server replies
+    await postsCache.enqueuePendingAnalysis({
+      url: post.url,
+      shortcode,
+      title: post.title === 'Loading...' ? '' : post.title,
+      thumbnail_url: post.thumbnail_url,
+      content_type: post.content_type,
+      queuedAt: new Date().toISOString(),
+    });
 
-          // Trigger backend analysis in background
-          apiService.analyzeInstagramUrl(url).then(async (analyzedPost) => {
-            // When analysis completes, merge fresh posts with analyzing placeholders
-            const freshPosts = await apiService.getRecentPosts(50);
-            if (freshPosts.length > 0) {
-              const stillAnalyzing = postsCache.getAnalyzingPosts().filter(s => s !== shortcode);
-              const cachedNow = await postsCache.getCachedPosts() || [];
-              const placeholders = cachedNow.filter(
-                p => stillAnalyzing.includes(p.shortcode) && !freshPosts.find(fp => fp.shortcode === p.shortcode)
-              );
-              await postsCache.savePosts([...placeholders, ...freshPosts]);
-            }
-            postsCache.markAnalysisComplete(shortcode);
-
-            // Notification logic removed as per user preference
-          }).catch((err: any) => {
-            if (err?.isRetryQueued) {
-              showToast('queue msg', 'info');
-            } else if (err?.isServerQueued) {
-              console.log('Server queued or timeout, keeping in analyzing state');
-            } else {
-                console.error('Background analysis error:', err);
-                postsCache.markAsFailed(
-                  shortcode,
-                  url,
-                  post?.title || '',
-                  post?.thumbnail_url,
-                  post?.content_type,
-                );
-                
-              }
-              if (!err?.isServerQueued) {
-                postsCache.markAnalysisComplete(shortcode);
-              }
-          });
-        }
-      }
-      if (post) sendImmediateSavedNotification(post).catch(() => {});
-      
-      showToast('✨ Saved — analyzing in background...', 'info');
-      
-      // Return to previous app
-      setTimeout(() => {
-        BackHandler.exitApp();
-      }, 500);
-    } catch (error) {
-      console.error('Error adding to collection:', error);
-      showToast('Failed to add to collection', 'error');
-      setIsSaving(false);
+    // Placeholder so it appears in the feed; never over an already analyzed post
+    const placeholderPost: Post = { ...post, processing: true };
+    const cachedPosts = (await postsCache.getCachedPosts()) || [];
+    if (!cachedPosts.some(p => p.shortcode === shortcode && p.analyzed_at)) {
+      await postsCache.savePosts([placeholderPost]);
     }
+
+    if (collectionId) {
+      await collectionsService.addPostToCollection(collectionId, shortcode);
+      // Watch Later adds get instant + daily notifications
+      if (collectionId === 'default_watch_later') {
+        sendImmediateWatchLaterNotification(placeholderPost).catch(() => {});
+      }
+    }
+
+    // In the background; if it doesn't get through, HomeScreen resends it
+    postsCache.sendPendingAnalysis(shortcode);
+    sendImmediateSavedNotification(post).catch(() => {});
   };
 
-  const handleDone = async () => {
+  const saveAndExit = async (collectionId?: string) => {
     if (isSaving) return;
-    
+
     try {
       setIsSaving(true);
-      
-      if (url && post) {
-        const shortcode = post.shortcode; // already computed correctly for all URL types
-        if (shortcode) {
-          // Mark as analyzing in cache
-          postsCache.markAsAnalyzing(shortcode);
-          
-          // Create placeholder post and add to cache immediately
-          const placeholderPost: Post = {
-            ...post,
-            shortcode,
-            processing: true,
-          };
-          
-          // Add placeholder to cache so it appears in feed
-          const cachedPosts = await postsCache.getCachedPosts() || [];
-          const updatedPosts = [placeholderPost, ...cachedPosts.filter(p => p.shortcode !== shortcode)];
-          await postsCache.savePosts(updatedPosts);
-        }
-        
-        // Trigger backend analysis in background
-        apiService.analyzeInstagramUrl(url).then(async (analyzedPost) => {
-          const freshPosts = await apiService.getRecentPosts(50);
-          if (freshPosts.length > 0) {
-            const sc = post.shortcode!;
-            const stillAnalyzing = postsCache.getAnalyzingPosts().filter(s => s !== sc);
-            const cachedNow = await postsCache.getCachedPosts() || [];
-            const placeholders = cachedNow.filter(
-              p => stillAnalyzing.includes(p.shortcode) && !freshPosts.find(fp => fp.shortcode === p.shortcode)
-            );
-            await postsCache.savePosts([...placeholders, ...freshPosts]);
-          }
-          if (post.shortcode) postsCache.markAnalysisComplete(post.shortcode);
-
-          // Notification logic removed as per user preference
-        }).catch((err: any) => {
-          if (err?.isRetryQueued) {
-              showToast('queue msg', 'info');
-            } else if (err?.isServerQueued) {
-              console.log('Server queued or timeout, keeping in analyzing state'); } else {
-              console.error('Background analysis error:', err);
-              if (post?.shortcode) {
-                postsCache.markAsFailed(
-                  post.shortcode,
-                  url,
-                  post?.title || '',
-                  post?.thumbnail_url,
-                  post?.content_type,
-                );
-              }
-              
-            }
-            if (post?.shortcode && !err?.isServerQueued) postsCache.markAnalysisComplete(post.shortcode);
-        });
-      }
-      if (post) sendImmediateSavedNotification(post).catch(() => {});
-      
+      await saveShare(collectionId);
       showToast('✨ Saved — analyzing in background...', 'info');
-      
+
       // Return to previous app
       setTimeout(() => {
         BackHandler.exitApp();
       }, 500);
     } catch (error) {
-      console.error('Error:', error);
+      console.error('Error saving shared link:', error);
+      showToast(collectionId ? 'Failed to add to collection' : 'Failed to save', 'error');
       setIsSaving(false);
     }
   };
@@ -580,7 +384,7 @@ const ShareHandlerScreen = ({ route, navigation }: Props) => {
               <TouchableOpacity
                 key={collection.id}
                 style={[styles.collectionCard, isSaving && styles.collectionCardDisabled]}
-                onPress={() => handleAddToCollection(collection.id)}
+                onPress={() => saveAndExit(collection.id)}
                 disabled={isSaving}
               >
                 <Ionicons
@@ -599,7 +403,7 @@ const ShareHandlerScreen = ({ route, navigation }: Props) => {
 
         <TouchableOpacity 
           style={[styles.doneButton, isSaving && styles.doneButtonDisabled]} 
-          onPress={handleDone}
+          onPress={() => saveAndExit()}
           disabled={isSaving}
         >
           <Text style={styles.doneButtonText}>

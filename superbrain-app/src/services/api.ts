@@ -2,6 +2,9 @@ import axios, { AxiosError } from 'axios';
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import { Post, ApiResponse, QueueStatus, DatabaseStats, RetryQueueItem, Collection, OpenCodePlan, OpenCodeSettings } from '../types';
 import { TaxonomyPayload } from './taxonomySupport';
+import { SaveReply } from './saveOutcome';
+
+export type AnalyzeReply = SaveReply & { data?: Post };
 
 const ACCESS_TOKEN_LENGTH = 8;
 
@@ -210,38 +213,50 @@ class ApiService {
     }
   }
 
-  async analyzeInstagramUrl(url: string): Promise<Post> {
+  /**
+   * Send a link to be saved and return the server's reply whatever its status
+   * (see decideSave). Returns undefined when there was no response at all.
+   */
+  async submitForAnalysis(url: string, force = false): Promise<AnalyzeReply | undefined> {
     try {
       const headers = await this.getHeaders();
       const baseUrl = await this.getBaseUrl();
       const response = await axios.post<ApiResponse>(
         `${baseUrl}/analyze`,
-        { url },
-        { headers, timeout: ANALYSIS_TIMEOUT }
+        force ? { url, force } : { url },
+        // Axios would otherwise treat 202 ("queued for retry") as a normal success
+        // and everything else as an error.
+        { headers, timeout: ANALYSIS_TIMEOUT, validateStatus: () => true }
       );
-      
-      if (response.data.success && response.data.data) {
-        return normalizePost(response.data.data);
+      if (response.status >= 300) {
+        console.warn('Analyze replied', response.status, response.data);
       }
-      
-      throw new Error('Failed to analyze post');
+      return {
+        status: response.status,
+        headers: response.headers as Record<string, unknown>,
+        data: response.data?.data ? normalizePost(response.data.data) : undefined,
+      };
     } catch (error: any) {
-        console.error('Error analyzing URL:', error.response?.data || error.message);
-        // 202 = quota exhausted, queued for automatic retry
-        if (error.response?.status === 202) {
-          const err = new Error('QUEUED_FOR_RETRY') as any;
-          err.isRetryQueued = true;
-          err.detail = error.response.data?.detail || 'Queued for retry tomorrow';
-          throw err;
-        }
-          const isNetworkIssue = !error.response || error.code === 'ECONNABORTED' || error.code === 'ERR_NETWORK' || error.message?.toLowerCase().includes('network') || error.message?.toLowerCase().includes('timeout');
-          const isQueueStatus = error.response?.status === 502 || error.response?.status === 503 || error.response?.status === 504;
-          
-          if (isQueueStatus || isNetworkIssue) {
-          error.isServerQueued = true;
-          throw error;
-        }
-      throw error;
+      console.warn('Analyze got no response:', error.message);
+      return undefined;
+    }
+  }
+
+  /**
+   * Whether the server has given up on (or never had) a link it once accepted.
+   * False when unsure: offline, or a server too old to know.
+   */
+  async isAnalysisGone(shortcode: string): Promise<boolean> {
+    try {
+      const headers = await this.getHeaders();
+      const baseUrl = await this.getBaseUrl();
+      const response = await axios.get(
+        `${baseUrl}/analysis-status/${encodeURIComponent(shortcode)}`,
+        { headers, timeout: DEFAULT_TIMEOUT }
+      );
+      return response.data?.status === 'not_found' && response.data.authoritative === true;
+    } catch {
+      return false;
     }
   }
 

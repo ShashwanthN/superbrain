@@ -15,6 +15,7 @@ import {
   Modal,
   BackHandler,
   Animated,
+  AppState,
 } from 'react-native';
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import { LinearGradient } from 'expo-linear-gradient';
@@ -76,6 +77,7 @@ const HomeScreen = () => {
   const [onboardingStep, setOnboardingStep] = useState(0);
   const [categories, setCategories] = useState(DEFAULT_CATEGORIES);
   const lastFocusRefreshRef = useRef(0);
+  const idleReloadRef = useRef(''); // analyzing IDs already reloaded for while the server was idle
 
   useEffect(() => {
     const bootstrap = async () => {
@@ -126,6 +128,16 @@ const HomeScreen = () => {
     });
     return unsubscribe;
   }, [navigation, isInitialized]);
+
+  // Returning to the app doesn't fire focus; resend links still queued
+  useEffect(() => {
+    const sub = AppState.addEventListener('change', state => {
+      if (state === 'active' && postsCache.hasPendingAnalyses()) {
+        loadPostsRef.current?.(false);
+      }
+    });
+    return () => sub.remove();
+  }, []);
 
   const checkFirstLaunch = async (): Promise<boolean> => {
     try {
@@ -365,7 +377,7 @@ const HomeScreen = () => {
         // Taxonomy-aware servers: always continue so migrations reach the device.
         // Defer the taxonomy check until after we confirm connectivity (below)
         // to avoid a 404 round-trip on upstream servers that lack GET /taxonomy.
-        if (!forceRefresh && analyzingShortcodes.length === 0) {
+        if (!forceRefresh && analyzingShortcodes.length === 0 && !postsCache.hasPendingAnalyses()) {
           const isOnlineForGate = await apiService.testConnection().catch(() => false);
           if (!isOnlineForGate) {
             return;
@@ -388,12 +400,16 @@ const HomeScreen = () => {
       if (isOnline) {
         // Flush any offline mutations first
         await postsCache.flushPendingPostMutations();
-        await postsCache.flushPendingAnalyses();
+        // Not awaited: one analysis can take minutes
+        postsCache.flushPendingAnalyses().then(resolved => {
+          if (resolved) loadPostsRef.current?.(false);
+        });
 
         // forceFull / taxonomy_version resync only activate when GET /taxonomy exists
         // (see syncService); without it this matches upstream delta-only sync.
         const taxonomy = await resolveTaxonomy();
         const dataChanged = await syncService.syncIfNeeded(forceRefresh, taxonomy);
+        await postsCache.failAbandonedAnalyses();
 
         // If sync brought new data, re-read from local DB and update UI
         if (dataChanged || forceRefresh) {
@@ -406,11 +422,14 @@ const HomeScreen = () => {
             // Clear analyzing state for posts that now exist in the synced data
             const prevAnalyzing = postsCache.getAnalyzingPosts();
             for (const shortcode of prevAnalyzing) {
+              // The server doesn't have it yet; its placeholder stays
+              if (postsCache.isPendingAnalysis(shortcode)) continue;
               const placeholderUrl = posts.find(cp => cp.shortcode === shortcode)?.url;
               const serverPost = freshPosts.find(
                 p => p.shortcode === shortcode || (placeholderUrl && p.url === placeholderUrl)
               );
-              if (serverPost && !serverPost.processing) {
+              // Placeholders are rows in localDb too, but only server posts have analyzed_at
+              if (serverPost?.analyzed_at && !serverPost.processing) {
                 await postsCache.markAnalysisComplete(shortcode);
                 if (serverPost.shortcode !== shortcode) {
                   await postsCache.removePostFromCache(shortcode);
@@ -435,15 +454,23 @@ const HomeScreen = () => {
       // ── Step 3: Analyzing-posts watcher ──
       const stillAnalyzing = postsCache.getAnalyzingPosts();
       const hasAnalyzing = stillAnalyzing.length > 0;
+      if (!hasAnalyzing) idleReloadRef.current = '';
 
       if (hasAnalyzing && !pollIntervalRef.current) {
         prevProcessingRef.current = 1;
         apiService.getQueueStatus().then(s => {
           const total = s ? s.processing_count + s.queue_count : 0;
           if (total === 0) {
-            clearInterval(pollIntervalRef.current!);
-            pollIntervalRef.current = null;
-            loadPostsRef.current?.(true);
+            // Reload once per set of IDs: queued or retry-later links stay analyzing
+            // while the server is idle, and would otherwise reload forever.
+            prevProcessingRef.current = 0;
+            const ids = stillAnalyzing.join();
+            if (idleReloadRef.current !== ids) {
+              idleReloadRef.current = ids;
+              clearInterval(pollIntervalRef.current!);
+              pollIntervalRef.current = null;
+              loadPostsRef.current?.(true);
+            }
           } else {
             prevProcessingRef.current = total;
           }
@@ -632,7 +659,13 @@ const HomeScreen = () => {
         if (postsCache.isAnalyzing(shortcode)) {
           postsCache.markAnalysisComplete(shortcode);
         }
-        await apiService.deletePost(shortcode);
+        const wasPending = await postsCache.removePendingAnalysis(shortcode);
+        try {
+          await apiService.deletePost(shortcode);
+        } catch (error) {
+          // A link still queued may not exist on the server
+          if (!wasPending) throw error;
+        }
         await postsCache.removePostFromCache(shortcode);
       }
       setPosts(posts.filter(p => !selectedPosts.has(p.shortcode)));

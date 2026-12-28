@@ -78,6 +78,7 @@ const FailedAnalysisScreen = ({ navigation }: Props) => {
 
   const handleDelete = async (fp: FailedPost) => {
     Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Medium);
+    await postsCache.removePendingAnalysis(fp.shortcode);
     await postsCache.removeFailed(fp.shortcode);
     await postsCache.removePostFromCache(fp.shortcode);
     const updated = failedPosts.filter(p => p.shortcode !== fp.shortcode);
@@ -101,12 +102,17 @@ const FailedAnalysisScreen = ({ navigation }: Props) => {
 
     setReanalyzingPosts(prev => new Set(prev).add(fp.shortcode));
 
-    // Optimistically remove from failed list
-    await postsCache.removeFailed(fp.shortcode);
-    // Mark as analyzing BEFORE navigating — HomeScreen checks this on focus
-    // to decide whether to start the watcher. Not awaiting means the Set may
-    // not be persisted yet when loadPosts fires.
-    await postsCache.markAsAnalyzing(fp.shortcode);
+    // Queue BEFORE navigating: this removes it from the failed list and marks it
+    // as analyzing (HomeScreen checks that on focus to start the watcher), and
+    // keeps the link if the request never gets through.
+    await postsCache.enqueuePendingAnalysis({
+      url: fp.url,
+      shortcode: fp.shortcode,
+      title: fp.title,
+      thumbnail_url: fp.thumbnail_url,
+      content_type: fp.content_type,
+      queuedAt: new Date().toISOString(),
+    });
     // Add placeholder to cache so it appears on HomeScreen immediately
     const placeholder: Post = {
       shortcode: fp.shortcode,
@@ -133,22 +139,13 @@ const FailedAnalysisScreen = ({ navigation }: Props) => {
     navigation.navigate('Home');
 
     // Fire re-analysis in background (fire-and-forget after navigate)
-    apiService.reanalyzePost(fp.url)
-      .then(async () => {
-        // Backend accepted the job — watcher on HomeScreen will detect completion
-      })
-      .catch(async () => {
-        // Re-analysis request itself failed — put back in failed list
-        await postsCache.markAsFailed(fp.shortcode, fp.url, fp.title, fp.thumbnail_url, fp.content_type);
-        await postsCache.markAnalysisComplete(fp.shortcode);
-      })
-      .finally(() => {
-        setReanalyzingPosts(prev => {
-          const s = new Set(prev);
-          s.delete(fp.shortcode);
-          return s;
-        });
+    postsCache.sendPendingAnalysis(fp.shortcode, true).finally(() => {
+      setReanalyzingPosts(prev => {
+        const s = new Set(prev);
+        s.delete(fp.shortcode);
+        return s;
       });
+    });
   };
 
   const handleView = async (fp: FailedPost) => {

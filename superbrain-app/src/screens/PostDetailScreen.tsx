@@ -196,6 +196,7 @@ const PostDetailScreen = ({ route, navigation }: Props) => {
   const confirmDelete = async () => {
     try {
       setDeleting(true);
+      await postsCache.removePendingAnalysis(post.shortcode);
       await postsCache.removePostFromCache(post.shortcode);
       setShowDeleteModal(false);
       setToast({ visible: true, message: 'Post deleted successfully', type: 'success' });

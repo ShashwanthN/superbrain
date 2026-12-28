@@ -1,6 +1,8 @@
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import { Collection } from '../types';
 import apiService from './api';
+import localDb from './localDb';
+import { legacyWebPageId } from './linkId';
 
 const COLLECTIONS_KEY = '@superbrain_collections';
 const PENDING_SYNC_KEY = '@superbrain_pending_sync';
@@ -157,8 +159,16 @@ async function pushUpsert(col: Collection): Promise<void> {
   }
 }
 
+// One at a time, so that an older list can't arrive after a newer one
+let postIdsPush: Promise<void> = Promise.resolve();
+
 /** Try to push post_ids; enqueue if offline. */
-async function pushPostIds(collectionId: string, postIds: string[]): Promise<void> {
+function pushPostIds(collectionId: string, postIds: string[]): Promise<void> {
+  postIdsPush = postIdsPush.then(() => sendPostIds(collectionId, postIds)).catch(() => {});
+  return postIdsPush;
+}
+
+async function sendPostIds(collectionId: string, postIds: string[]): Promise<void> {
   try {
     await apiService.updateCollectionPosts(collectionId, postIds);
   } catch (e) {
@@ -190,6 +200,7 @@ class CollectionsService {
   async syncFromBackend(): Promise<void> {
     await flushPendingMutations();
     await pullFromBackend();
+    await this.repairLegacyIds();
   }
 
   async getCollections(): Promise<Collection[]> {
@@ -271,6 +282,46 @@ class CollectionsService {
       await writeLocal(cols);
       pushPostIds(collectionId, col.postIds);
     }
+  }
+
+  /** Swap post IDs in every collection (old ID → new ID), without duplicates. */
+  async replacePostIds(replacements: Map<string, string>): Promise<void> {
+    const cols = await readLocal();
+    const changed = cols.filter(c => c.postIds.some(id => replacements.has(id)));
+    if (changed.length === 0) return;
+    for (const col of changed) {
+      col.postIds = Array.from(new Set(col.postIds.map(id => replacements.get(id) ?? id)));
+      col.updatedAt = new Date().toISOString();
+    }
+    await writeLocal(cols);
+    for (const col of changed) pushPostIds(col.id, col.postIds);
+  }
+
+  /**
+   * Older app versions saved web pages to collections under an ID the server never
+   * used. Swap each one that matches a synced post for that post's real ID.
+   * IDs that match nothing are left alone.
+   */
+  async repairLegacyIds(): Promise<void> {
+    const webPageIds = new Set(
+      (await readLocal()).flatMap(c => c.postIds).filter(id => id.startsWith('WP_'))
+    );
+    if (webPageIds.size === 0) return;
+
+    const replacements = new Map<string, string>();
+    for (const post of await localDb.getAllPosts()) {
+      // Only posts from the server have analyzed_at; placeholders don't
+      if (!post.analyzed_at || !post.url || !post.shortcode.startsWith('WP_')) continue;
+      const legacyId = legacyWebPageId(post.url);
+      if (legacyId !== post.shortcode && webPageIds.has(legacyId)) {
+        replacements.set(legacyId, post.shortcode);
+      }
+    }
+    if (replacements.size === 0) return;
+
+    await this.replacePostIds(replacements);
+    // Drop the placeholders the old app left behind under those IDs
+    await localDb.deletePosts(Array.from(replacements.keys()));
   }
 
   async getCollectionPosts(collectionId: string): Promise<string[]> {

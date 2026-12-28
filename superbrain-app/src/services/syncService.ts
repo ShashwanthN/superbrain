@@ -9,6 +9,7 @@
 
 import localDb from './localDb';
 import apiService from './api';
+import { collectionsService } from './collections';
 import { Post } from '../types';
 import { TaxonomyPayload, isTaxonomyApiActive } from './taxonomySupport';
 
@@ -198,9 +199,11 @@ async function syncIfNeeded(
       if (taxonomyVersion) {
         await localDb.setSyncMeta('taxonomy_version', taxonomyVersion);
       }
+      await collectionsService.repairLegacyIds();
       return count > 0;
     } else {
       const changes = await deltaSync();
+      await collectionsService.repairLegacyIds();
       return changes > 0;
     }
   } catch (error) {
