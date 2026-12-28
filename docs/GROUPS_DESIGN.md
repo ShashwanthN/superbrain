@@ -72,6 +72,7 @@ Android picks and orders the suggested row, so [an app can't guarantee that its 
 | You edit your personal copy | The group copy doesn't change |
 | You leave | Your shares stay under your name, unless you choose to delete them too |
 | Someone is removed | They lose the group, and all its invite links stop working. What they shared stays |
+| Whoever leaves or is removed hosted it | Their server stops being a host, and the others carry on. If it was the only host, the group is gone; the app warns before leaving and refuses the removal |
 | AI analysis fails | The group still gets the link and title, with "Try again" |
 
 ## 4. Hosts
