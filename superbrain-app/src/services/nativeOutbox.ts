@@ -143,6 +143,7 @@ type NativeOutbox = {
   newInvite(): Promise<{ secret: string; key: string }>;
   joinProof(inviteSecret: string, groupId: string): Promise<{ key: string; proof: string }>;
   request(request: HostRequest): Promise<HostReply>;
+  redirect(url: string): Promise<string | null>;
   uploadPhoto(hosts: HostRef[], uri: string): Promise<{ hash: string; hostId: string }>;
   findHosts(addresses: string[]): Promise<HostRef[]>;
   setGroups(groups: NativeGroup[]): Promise<null>;
@@ -210,6 +211,11 @@ export const joinProof = async (inviteSecret: string, groupId: string) =>
 
 /** A signed request to a group's hosts, whose answer's signature was checked. */
 export const request = async (options: HostRequest) => need().request(options);
+
+/** Where a link leads, without going there. null when it doesn't redirect or gives no answer
+ * within 4 seconds. */
+export const redirect = async (url: string): Promise<string | null> =>
+  (await native?.redirect(url)) ?? null;
 
 /** Uploads a picture (content:// or file://) and gives the hash that records name it by. */
 export const uploadPhoto = async (hosts: HostRef[], uri: string) => need().uploadPhoto(hosts, uri);

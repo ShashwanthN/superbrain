@@ -134,6 +134,10 @@ class OutboxModule(context: ReactApplicationContext) : ReactContextBaseJavaModul
         run(promise, network) { api.request(json).toWritableMap() }
     }
 
+    /** JavaScript's fetch follows redirects without telling where they led. */
+    @ReactMethod
+    fun redirect(url: String, promise: Promise) = run(promise, network) { Http.redirect(url) }
+
     @ReactMethod
     fun uploadPhoto(hosts: ReadableArray, uri: String, promise: Promise) {
         val json = hosts.toJson()

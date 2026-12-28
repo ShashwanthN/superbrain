@@ -22,6 +22,15 @@ object Http {
         .callTimeout(60, TimeUnit.SECONDS)
         .build()
 
+    /** Where a link leads, without going there. null when it doesn't redirect or gives no answer in time. */
+    fun redirect(url: String): String? = runCatching {
+        client.newBuilder().callTimeout(4, TimeUnit.SECONDS).build()
+            .newCall(Request.Builder().url(url).head().build()).execute().use { response ->
+                if (response.isRedirect) response.header("Location")?.let { response.request.url.resolve(it) }?.toString()
+                else null
+            }
+    }.getOrNull()
+
     fun request(method: String, url: String, headers: Map<String, String>, json: JSONObject? = null): Reply {
         var sent = false
         return try {

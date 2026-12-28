@@ -7,6 +7,7 @@
 
 import * as Linking from 'expo-linking';
 import { isInstagramShare, parseLink, sharedTextFromDeepLink, type ParsedLink } from './linkId';
+import { redirect } from './nativeOutbox';
 
 let lastShared: string | null = null;
 
@@ -26,20 +27,13 @@ export function noteOpenedBy(url: string | null): void {
  * The link in shared text. An Instagram share link is opened to find the post it leads to;
  * without an answer in time it stays as it is, and the server opens it later.
  */
-export async function readLink(text: string, waitMs = 4000): Promise<ParsedLink> {
+export async function readLink(text: string): Promise<ParsedLink> {
   const link = parseLink(text);
   if (!isInstagramShare(link.url)) return link;
-  const abort = new AbortController();
-  const timer = setTimeout(() => abort.abort(), waitMs);
-  try {
-    const { url } = await fetch(link.url, { method: 'HEAD', signal: abort.signal });
-    const post = parseLink(url.split('?')[0]);
-    return post.contentType === 'instagram' && post.shortcode ? post : link;
-  } catch {
-    return link;
-  } finally {
-    clearTimeout(timer);
-  }
+  const target = await redirect(link.url).catch(() => null);
+  if (!target) return link;
+  const post = parseLink(target.split('?')[0]);
+  return post.contentType === 'instagram' && post.shortcode ? post : link;
 }
 
 /** The text of the most recent share, or null if the app was not opened by one. */
