@@ -143,6 +143,10 @@ android {
         }
     }
     packagingOptions {
+        resources {
+            // Bouncy Castle and jspecify both carry one; Android uses neither
+            excludes += 'META-INF/versions/9/OSGI-INF/MANIFEST.MF'
+        }
         jniLibs {
             def enableLegacyPackaging = findProperty('expo.useLegacyPackaging') ?: 'false'
             useLegacyPackaging enableLegacyPackaging.toBoolean()
@@ -181,6 +185,8 @@ dependencies {
     implementation("androidx.work:work-runtime-ktx:2.10.5")
     implementation("androidx.sharetarget:sharetarget:1.2.0")
     implementation("com.squareup.okhttp3:okhttp:4.12.0")
+    // Ed25519, which Android below 13 lacks
+    implementation("org.bouncycastle:bcprov-jdk18on:1.79")
 
     testImplementation("junit:junit:4.13.2")
     testImplementation("org.json:json:20240303")

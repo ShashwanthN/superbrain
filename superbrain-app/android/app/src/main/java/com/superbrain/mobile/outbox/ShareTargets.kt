@@ -13,6 +13,7 @@ import androidx.core.content.pm.ShortcutInfoCompat
 import androidx.core.content.pm.ShortcutManagerCompat
 import androidx.core.graphics.drawable.IconCompat
 import com.superbrain.mobile.MainActivity
+import okhttp3.HttpUrl.Companion.toHttpUrl
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import java.io.File
@@ -30,22 +31,23 @@ object ShareTargets {
         .callTimeout(20, TimeUnit.SECONDS)
         .build()
 
-    private fun published(context: Context, config: Config): List<Target> {
-        val signedIn = config.origins().filter { config.hub(it) != null }.toSet()
-        return config.targets.filter { it.origin in signedIn }.take(3)
+    private fun published(context: Context, config: Config): List<GroupRef> {
+        if (Identity.id(context) == null) return emptyList()
+        val groups = config.groups.associateBy { it.id }
+        return config.targets.mapNotNull { groups[it] }.take(3)
     }
 
     /** The group a tapped target stands for, if it is still one the user can share to. */
-    fun find(context: Context, shortcutId: String): Target? =
+    fun find(context: Context, shortcutId: String): GroupRef? =
         published(context, Config(context)).find { it.shortcutId == shortcutId }
 
-    fun reportUsed(context: Context, origin: String, groupIds: List<String>) {
-        Config(context).targets
-            .filter { it.origin == origin && it.groupId in groupIds }
+    fun reportUsed(context: Context, groupIds: List<String>) {
+        published(context, Config(context))
+            .filter { it.id in groupIds }
             .forEach { ShortcutManagerCompat.reportShortcutUsed(context, it.shortcutId) }
     }
 
-    /** Makes the shortcuts match what JavaScript supplied and which hubs are signed in. */
+    /** Makes the shortcuts match what JavaScript supplied. */
     @Synchronized
     fun publish(context: Context) {
         val targets = published(context, Config(context))
@@ -77,9 +79,9 @@ object ShareTargets {
         }
     }
 
-    private fun shortcut(context: Context, target: Target, rank: Int, photo: Bitmap?): ShortcutInfoCompat {
+    private fun shortcut(context: Context, target: GroupRef, rank: Int, photo: Bitmap?): ShortcutInfoCompat {
         // Where a long press on the app icon leads; a share goes to ShareActivity instead
-        val open = Intent(Intent.ACTION_VIEW, Outbox.groupUri(target.origin, target.groupId))
+        val open = Intent(Intent.ACTION_VIEW, Outbox.groupUri(target.id))
             .setClass(context, MainActivity::class.java)
         val name = target.name.ifBlank { "Group" }
         return ShortcutInfoCompat.Builder(context, target.shortcutId)
@@ -123,15 +125,17 @@ object ShareTargets {
         return bitmap
     }
 
-    private fun photoFile(context: Context, target: Target) =
+    private fun photoFile(context: Context, target: GroupRef) =
         File(context.cacheDir, "share-target-${LinkParser.webPageId(target.photoUrl!!)}.png")
 
-    private fun cached(context: Context, target: Target): Bitmap? =
+    private fun cached(context: Context, target: GroupRef): Bitmap? =
         target.photoUrl?.let { BitmapFactory.decodeFile(photoFile(context, target).path) }
 
-    /** Group photos are public on the hub, so no key is sent. */
-    private fun download(context: Context, target: Target): Bitmap? = runCatching {
-        val bytes = images.newCall(Request.Builder().url(target.photoUrl!!).build()).execute().use { response ->
+    /** A picture's name is its secret, so no key is sent. */
+    private fun download(context: Context, target: GroupRef): Bitmap? = runCatching {
+        val url = target.photoUrl!!.toHttpUrl()
+        check(isAllowedUrl(url))
+        val bytes = images.newCall(Request.Builder().url(url).build()).execute().use { response ->
             val body = response.body!!
             check(response.isSuccessful && !body.source().request(6L * 1024 * 1024))
             body.bytes()

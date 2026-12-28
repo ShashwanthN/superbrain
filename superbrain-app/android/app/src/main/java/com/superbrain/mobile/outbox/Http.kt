@@ -10,7 +10,7 @@ import org.json.JSONObject
 import java.util.concurrent.TimeUnit
 
 /**
- * Requests to the user's server and hubs. Redirects are never followed, so a key only goes to
+ * Requests to the user's server. Redirects are never followed, so a key only goes to
  * the address it was set for. Nothing is logged.
  */
 object Http {
@@ -22,12 +22,7 @@ object Http {
         .callTimeout(60, TimeUnit.SECONDS)
         .build()
 
-    /** More than any real reply: 200 posts with the longest summaries. */
-    private const val MAX_BYTES = 16L * 1024 * 1024
-
-    class Answer(val reply: Reply, val body: JSONObject?, val dateMillis: Long?)
-
-    fun request(method: String, url: String, headers: Map<String, String>, json: JSONObject? = null): Answer {
+    fun request(method: String, url: String, headers: Map<String, String>, json: JSONObject? = null): Reply {
         var sent = false
         return try {
             val body = json?.toString()?.toRequestBody("application/json".toMediaType())
@@ -42,28 +37,17 @@ object Http {
                 .build()
                 .newCall(builder.build())
             call.execute().use { response ->
-                val text = try {
-                    response.body?.takeUnless { it.source().request(MAX_BYTES + 1) }?.string()
-                } catch (e: java.io.IOException) {
-                    null
-                }
-                val parsed = text?.let { runCatching { JSONObject(it) }.getOrNull() }
-                Answer(
-                    Reply(
-                        status = response.code,
-                        saveState = response.header("X-SuperBrain-Save-State"),
-                        shortcode = response.header("X-SuperBrain-Shortcode"),
-                        alreadySaved = response.header("X-SuperBrain-Already-Saved")?.toBooleanStrictOrNull(),
-                        retryAfterSeconds = response.header("Retry-After")?.toLongOrNull(),
-                        skipped = parsed?.optJSONArray("skipped")?.strings() ?: emptyList(),
-                    ),
-                    parsed,
-                    response.headers.getDate("Date")?.time,
+                Reply(
+                    status = response.code,
+                    saveState = response.header("X-SuperBrain-Save-State"),
+                    shortcode = response.header("X-SuperBrain-Shortcode"),
+                    alreadySaved = response.header("X-SuperBrain-Already-Saved")?.toBooleanStrictOrNull(),
+                    retryAfterSeconds = response.header("Retry-After")?.toLongOrNull(),
                 )
             }
         } catch (e: Exception) {
             // Includes addresses and keys OkHttp cannot use; the message could name them
-            Answer(Reply(status = null, maybeDelivered = sent), null, null)
+            Reply(status = null, maybeDelivered = sent)
         }
     }
 }

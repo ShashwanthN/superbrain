@@ -18,12 +18,8 @@ object OneTap {
         val title = (intent.getCharSequenceExtra(Intent.EXTRA_SUBJECT) ?: intent.getCharSequenceExtra(Intent.EXTRA_TITLE))
             ?.toString()?.trim()?.takeIf { it.isNotEmpty() }
         val personal = !config.groupOnly && config.hasServer()
-        val deliveries = listOfNotNull(
-            Delivery(Kind.SERVER).takeIf { personal },
-            Delivery(Kind.HUB, target.origin, listOf(target.groupId), config.userId(target.origin)),
-        )
         val id = UUID.randomUUID().toString()
-        Outbox.enqueue(context, Entry(id, link.url, title, System.currentTimeMillis(), true, deliveries))
+        Outbox.share(context, id, link.url, title, Delivery(Kind.SERVER).takeIf { personal }, listOf(target.id), oneTap = true)
         ShortcutManagerCompat.reportShortcutUsed(context, shortcutId)
         Notices.saved(context, id, "Saved to ${if (personal) "me + " else ""}${target.name}", title ?: link.url)
         return true

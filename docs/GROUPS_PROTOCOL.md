@@ -19,7 +19,7 @@ The contract between the phone app and SuperBrain servers that host groups. Chan
 
 **Person key.** 16 random bytes, the *secret*. The key's 32-byte seed is `SHA-256("superbrain-identity-1\n" + secret)` (the secret as raw bytes).
 
-**Recovery code.** `secret + first 4 bytes of SHA-256(secret)`, in base32 (RFC 4648): 32 characters, shown as 8 groups of 4 joined with `-`. Reading ignores case, spaces and dashes, and checks the last 4 bytes. It may be followed by `@` and up to 3 host addresses joined with `,`, so that a new phone knows where to ask.
+**Recovery code.** `secret + first 4 bytes of SHA-256(secret)`, in base32 (RFC 4648): 32 characters, shown as 8 groups of 4 joined with `-`. Reading ignores case, spaces and dashes, and checks the last 4 bytes. It may be followed by `@` and up to 3 host addresses joined with `,`, so that a new phone knows where to ask: `GET /g/v1` tells it the server's ID, and `/changes` with no groups lists the person's groups there.
 
 **Server key.** A random 32-byte seed the server makes once and keeps with its other secrets.
 
@@ -33,7 +33,7 @@ payload: {"v": 1, "g": "<group ID>", "k": "<kind>", "a": "<author ID>", "t": <ti
 - The signature is over `superbrain-record-1\n` + `p`, exactly as sent. Nobody re-formats `p`.
 - A record's **ID** is `b64(SHA-256(p))`. The same ID again changes nothing.
 - The payload has exactly these six fields, and `d` exactly the fields of its kind. Anything else is refused. `p` is at most 64 KB for a `charter` and 32 KB for others.
-- An author's clock may be wrong. Records more than 10 minutes in the future are refused. A phone makes sure that each of its records has a higher `t` than its last.
+- An author's clock may be wrong. Records more than 10 minutes in the future are refused. A phone makes sure that each of its records has a higher `t` than its last. It corrects its clock by what the group's hosts told it (section 5), and signs a share again that was refused because its clock was fast.
 
 ### Signed by a person
 
@@ -152,7 +152,7 @@ A caller treats a reply without a right signature as no reply: another server ma
 |---|---|
 | `GET /g/v1` | `{id, name, protocol: 1, time}`. Not signed |
 | `GET /g/v1/blobs/{hash}` | The picture (WebP). Its name is its secret. Not signed |
-| `POST /g/v1/preview` `{group}` | Signed with an invite key: `{name, photo, member_count, invited_by, expires, version, hosts: [Host]}`. 404 `invite_invalid` |
+| `POST /g/v1/preview` `{group}` | Signed with an invite key: `{name, photo, member_count, invited_by, expires, version, hosts: [Host]}`; `invited_by` is a name. 404 `invite_invalid` |
 | `GET /i` | The page behind an invite link |
 
 ### For people
@@ -180,7 +180,9 @@ Person {id, name, photo}
 Host   {id, name, address, person}
 Group  {id, name, photo, owner, version, epoch, created_at, members: [Person + {joined_at}], hosts: [Host],
         invites: [{key, by, to, expires}],    yours, or all for the owner
-        base: {prev, members, past}}          for the owner: what the next charter with a new epoch starts from
+        base: {prev, members, past, next: {members, past}}}
+                                              for the owner. `members` and `past` as in the current charter, for a next one
+                                              with the same epoch; `next` has them as of now, for one with a new epoch
 Post   {group_id, link_id, url, content_type, title, summary, tags, category, thumbnail,
         status, analysed_by: {server, person}, shares: [{id, person, t}], updated}
 ```
@@ -194,6 +196,7 @@ Times in these are milliseconds. A cursor is text that only its server understan
 - A `Group` replaces the stored one unless its `version` is lower. `out` counts unless its `version` is lower.
 - An `ask` is hidden once the person is in that group, ignored it or blocked its sender. Hosts aren't told.
 - `not_here` and groups missing from `in` mean nothing by themselves: ask another host.
+- A group the person left, or was told `out` of, stays away for a day even if a host that is behind still lists it, unless its `version` is higher or the person joins again.
 
 ### For hosts
 
@@ -231,7 +234,7 @@ With its access token in `X-API-Key`, as for its other routes:
 | `POST /host/proof` `{group, person}` | `{server, name, address, proof}`, for a `host` record |
 | `PUT /host/groups/{id}` `{records: [...], peers: [{id, address}]}` | Starts hosting. A new group: `records` has its charter, the owner's profile and `host`. An existing one: the server fetches it from `peers`. Replies when it has the charter, 502 `unreachable` if nobody answered |
 | `DELETE /host/groups/{id}` | Sends what the others don't have yet, then deletes the group here. The phone signs `host` with `on: false` first |
-| `POST /library` | "Save to my brain", as before. `thumbnail_url` may be a blob on a host |
+| `POST /library` | "Save to my brain", as before. `thumbnail_url` may be a blob on a host; if this server has that blob itself, it uses its own copy |
 
 `start.py` tells the server its public address when it opens a tunnel. An address set by hand wins.
 
@@ -245,4 +248,4 @@ payload: b64(JSON {"v": 1, "g": group ID, "s": b64(16 random bytes), "h": [[serv
 - The invite key's seed is `SHA-256("superbrain-invite-1\n" + the 16 bytes)`.
 - The part after `#` isn't sent to the web server. The page's script turns it into the `superbrain://` link.
 - `h` lists up to 3 hosts, so the invite works while any of them is up. The app reads the link itself and doesn't need the page.
-- Opening an invite for a group you're already in only updates the addresses you know.
+- Opening an invite for a group you're already in only updates the addresses of hosts you already know. A link is no proof that a server hosts the group.

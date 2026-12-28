@@ -15,6 +15,7 @@ import com.facebook.react.modules.core.DeviceEventManagerModule
 import com.facebook.react.uimanager.ViewManager
 import org.json.JSONArray
 import org.json.JSONObject
+import java.util.concurrent.ExecutorService
 import java.util.concurrent.Executors
 
 private fun JSONObject.toWritableMap(): WritableMap {
@@ -52,6 +53,8 @@ private fun ReadableArray.toJson() = JSONArray(toArrayList())
 class OutboxModule(context: ReactApplicationContext) : ReactContextBaseJavaModule(context) {
     private val api = OutboxApi(context)
     private val worker = Executors.newSingleThreadExecutor()
+    // Hosts can take a while to answer, and must not hold up anything else
+    private val network = Executors.newCachedThreadPool()
     private val events: (String, String) -> Unit = { name, value ->
         if (context.hasActiveReactInstance()) {
             context.getJSModule(DeviceEventManagerModule.RCTDeviceEventEmitter::class.java).emit(name, value)
@@ -67,18 +70,78 @@ class OutboxModule(context: ReactApplicationContext) : ReactContextBaseJavaModul
     override fun invalidate() {
         if (OutboxEvents.listener === events) OutboxEvents.listener = null
         worker.shutdown()
+        network.shutdown()
     }
 
-    private fun run(promise: Promise, work: () -> Any?) {
-        worker.execute {
+    private fun run(promise: Promise, on: ExecutorService = worker, work: () -> Any?) {
+        on.execute {
             try {
                 promise.resolve(work().takeUnless { it === Unit })
+            } catch (e: OutboxError) {
+                promise.reject(e.code, e.code)
             } catch (e: Exception) {
                 // The messages of some exceptions quote their input, which may be a key or a link
                 val message = if (e is IllegalArgumentException) "Invalid argument" else e.javaClass.simpleName
-                promise.reject("outbox", message)
+                promise.reject("failed", message)
             }
         }
+    }
+
+    @ReactMethod
+    fun getIdentity(promise: Promise) = run(promise) { api.getIdentity()?.toWritableMap() }
+
+    @ReactMethod
+    fun createIdentity(promise: Promise) = run(promise) { api.createIdentity().toWritableMap() }
+
+    @ReactMethod
+    fun restoreIdentity(code: String, promise: Promise) =
+        run(promise) { api.restoreIdentity(code).toWritableMap() }
+
+    @ReactMethod
+    fun getRecoveryCode(promise: Promise) = run(promise) { api.recoveryCode() }
+
+    @ReactMethod
+    fun removeIdentity(promise: Promise) = run(promise) { api.removeIdentity() }
+
+    @ReactMethod
+    fun signRecord(groupId: String, kind: String, data: String, promise: Promise) =
+        run(promise) { api.signRecord(groupId, kind, data).toWritableMap() }
+
+    @ReactMethod
+    fun newInvite(promise: Promise) = run(promise) { api.newInvite().toWritableMap() }
+
+    @ReactMethod
+    fun joinProof(inviteSecret: String, groupId: String, promise: Promise) =
+        run(promise) { api.joinProof(inviteSecret, groupId).toWritableMap() }
+
+    @ReactMethod
+    fun request(request: ReadableMap, promise: Promise) {
+        val json = request.toJson()
+        run(promise, network) { api.request(json).toWritableMap() }
+    }
+
+    @ReactMethod
+    fun uploadPhoto(hosts: ReadableArray, uri: String, promise: Promise) {
+        val json = hosts.toJson()
+        run(promise, network) { api.uploadPhoto(json, uri).toWritableMap() }
+    }
+
+    @ReactMethod
+    fun findHosts(addresses: ReadableArray, promise: Promise) {
+        val json = addresses.toJson()
+        run(promise, network) { api.findHosts(json).toWritableArray() }
+    }
+
+    @ReactMethod
+    fun setGroups(groups: ReadableArray, promise: Promise) {
+        val json = groups.toJson()
+        run(promise) { api.setGroups(json) }
+    }
+
+    @ReactMethod
+    fun setShareTargets(groupIds: ReadableArray, promise: Promise) {
+        val json = groupIds.toJson()
+        run(promise) { api.setShareTargets(json) }
     }
 
     @ReactMethod
@@ -86,18 +149,6 @@ class OutboxModule(context: ReactApplicationContext) : ReactContextBaseJavaModul
         val json = server?.toJson()
         run(promise) { api.setServer(json) }
     }
-
-    @ReactMethod
-    fun setHub(hub: ReadableMap, promise: Promise) {
-        val json = hub.toJson()
-        run(promise) { api.setHub(json) }
-    }
-
-    @ReactMethod
-    fun getHubKey(origin: String, promise: Promise) = run(promise) { api.hubKey(origin) }
-
-    @ReactMethod
-    fun removeHub(origin: String, promise: Promise) = run(promise) { api.removeHub(origin) }
 
     @ReactMethod
     fun setPreferences(preferences: ReadableMap, promise: Promise) {
@@ -125,12 +176,6 @@ class OutboxModule(context: ReactApplicationContext) : ReactContextBaseJavaModul
 
     @ReactMethod
     fun sendNow(promise: Promise) = run(promise) { api.sendNow() }
-
-    @ReactMethod
-    fun setShareTargets(targets: ReadableArray, promise: Promise) {
-        val json = targets.toJson()
-        run(promise) { api.setShareTargets(json) }
-    }
 
     // NativeEventEmitter expects these
     @ReactMethod

@@ -17,20 +17,24 @@ data class Entry(
     val deliveries: List<Delivery>,
 )
 
+private fun SignedRecord.toJson() = wire().put("id", id)
+
+private fun record(json: JSONObject?): SignedRecord? =
+    json?.let { SignedRecord(it.getString("id"), it.getString("p"), it.getString("s")) }
+
 private fun Delivery.toJson(): String = JSONObject()
-    .put("kind", kind.name).put("origin", origin).put("groupIds", JSONArray(groupIds))
-    .put("userId", userId).put("hadBefore", hadBefore).put("state", state.name)
+    .put("kind", kind.name).put("groupId", groupId).put("hadBefore", hadBefore).put("state", state.name)
     .put("cancelRequested", cancelRequested).put("delivered", delivered)
     .put("deletePending", deletePending).put("signedOut", signedOut).put("notBefore", notBefore)
-    .put("shortcode", shortcode).put("saveState", saveState).put("skipped", JSONArray(skipped))
+    .put("shortcode", shortcode).put("saveState", saveState).put("error", error)
+    .put("record", record?.toJson()).put("undoRecord", undoRecord?.toJson())
+    .put("hosts", JSONArray(hosts.map { it.toJson() })).put("author", author)
     .toString()
 
 private fun delivery(json: String): Delivery = JSONObject(json).let {
     Delivery(
         kind = Kind.valueOf(it.getString("kind")),
-        origin = it.getString("origin"),
-        groupIds = it.getJSONArray("groupIds").strings(),
-        userId = it.text("userId"),
+        groupId = it.optString("groupId"),
         hadBefore = if (it.has("hadBefore")) it.getBoolean("hadBefore") else null,
         state = State.valueOf(it.getString("state")),
         cancelRequested = it.getBoolean("cancelRequested"),
@@ -40,13 +44,17 @@ private fun delivery(json: String): Delivery = JSONObject(json).let {
         notBefore = it.getLong("notBefore"),
         shortcode = it.text("shortcode"),
         saveState = it.text("saveState"),
-        skipped = it.getJSONArray("skipped").strings(),
+        error = it.text("error"),
+        record = record(it.optJSONObject("record")),
+        undoRecord = record(it.optJSONObject("undoRecord")),
+        hosts = it.optJSONArray("hosts")?.let(HostRef::list) ?: emptyList(),
+        author = it.optString("author"),
     )
 }
 
 /** The outbox's own database. Callers hold Outbox.lock around read-modify-write. */
 class OutboxDb private constructor(context: Context) :
-    SQLiteOpenHelper(context, "superbrain_outbox.db", null, 1) {
+    SQLiteOpenHelper(context, "superbrain_outbox.db", null, 2) {
 
     override fun onCreate(db: SQLiteDatabase) {
         db.execSQL(
@@ -59,7 +67,13 @@ class OutboxDb private constructor(context: Context) :
         )
     }
 
-    override fun onUpgrade(db: SQLiteDatabase, oldVersion: Int, newVersion: Int) = Unit
+    /** Version 1 sent to hubs, which are gone. What was waiting for the user's server stays. */
+    override fun onUpgrade(db: SQLiteDatabase, oldVersion: Int, newVersion: Int) {
+        if (oldVersion < 2) {
+            db.execSQL("DELETE FROM deliveries WHERE key LIKE 'hub:%'")
+            db.execSQL("DELETE FROM entries WHERE id NOT IN (SELECT entry_id FROM deliveries)")
+        }
+    }
 
     /** false when the ID is already there. */
     fun insert(entry: Entry): Boolean {
@@ -109,6 +123,10 @@ class OutboxDb private constructor(context: Context) :
         readableDatabase.query("deliveries", arrayOf("data"), "entry_id = ?", arrayOf(entryId), null, null, "key")
             .use { while (it.moveToNext()) result += delivery(it.getString(0)) }
         return result
+    }
+
+    fun deleteDelivery(entryId: String, key: String) {
+        writableDatabase.delete("deliveries", "entry_id = ? AND key = ?", arrayOf(entryId, key))
     }
 
     fun delete(id: String) {

@@ -25,9 +25,12 @@ class OutboxDebugReceiver : BroadcastReceiver() {
             try {
                 val out: Any = when (call) {
                     "setServer" -> api.setServer(arg?.let(::JSONObject))
-                    "setHub" -> api.setHub(JSONObject(arg!!))
-                    "getHubKey" -> api.hubKey(arg!!) ?: "null"
-                    "removeHub" -> api.removeHub(arg!!)
+                    "createIdentity" -> api.createIdentity()
+                    "restoreIdentity" -> api.restoreIdentity(arg!!)
+                    "removeIdentity" -> api.removeIdentity()
+                    "request" -> api.request(JSONObject(arg!!))
+                    "setGroups" -> api.setGroups(JSONArray(arg!!))
+                    "findHosts" -> api.findHosts(JSONArray(arg!!))
                     "setPreferences" -> api.setPreferences(JSONObject(arg!!))
                     "setShareTargets" -> api.setShareTargets(JSONArray(arg!!))
                     "enqueue" -> api.enqueue(JSONObject(arg!!))

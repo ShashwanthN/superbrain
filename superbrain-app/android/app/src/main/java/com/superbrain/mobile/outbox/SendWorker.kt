@@ -7,7 +7,6 @@ import androidx.work.ForegroundInfo
 import androidx.work.WorkerParameters
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
-import org.json.JSONArray
 import org.json.JSONObject
 
 /** Sends one destination of one outbox entry. Runs without React Native. */
@@ -22,10 +21,7 @@ class SendWorker(context: Context, params: WorkerParameters) : CoroutineWorker(c
     /** Android 11 and lower run expedited work as a foreground service, which needs this. */
     override suspend fun getForegroundInfo(): ForegroundInfo = Notices.sending(applicationContext)
 
-    private class Job(val entry: Entry, val delivery: Delivery, val call: Call, val request: Request)
-
-    /** [hubKey] is the key [send] uses, for a hub. */
-    private class Request(val hubKey: String? = null, val send: () -> Http.Answer)
+    private class Job(val call: Call, val send: () -> Reply)
 
     private fun deliver(id: String, key: String): Result {
         val context = applicationContext
@@ -33,7 +29,7 @@ class SendWorker(context: Context, params: WorkerParameters) : CoroutineWorker(c
             val job = claim(context, id, key) ?: return Result.success()
             var next: Delivery? = null
             try {
-                val reply = job.request.send().reply
+                val reply = job.send()
                 synchronized(Outbox.lock) {
                     val db = OutboxDb.get(context)
                     // Read again: undo may have been pressed while the request ran
@@ -44,9 +40,6 @@ class SendWorker(context: Context, params: WorkerParameters) : CoroutineWorker(c
                         else current.afterDelete(reply, now)
                         db.save(id, next!!)
                     }
-                }
-                if (reply.status == 401 && job.delivery.kind == Kind.HUB) {
-                    Outbox.hubSignedOut(context, job.delivery.origin, job.request.hubKey)
                 }
             } finally {
                 synchronized(Outbox.lock) { Outbox.inFlight.remove("$id/$key") }
@@ -90,53 +83,69 @@ class SendWorker(context: Context, params: WorkerParameters) : CoroutineWorker(c
             return null
         }
 
-        val request = request(context, entry, delivery, call)
-        if (request == null) {
-            // No usable key. setServer or setHub starts it again.
-            db.save(id, delivery.copy(signedOut = true))
-            OutboxEvents.changed(id)
+        val ready = if (delivery.kind == Kind.SERVER) delivery else prepare(context, delivery, call) ?: return null
+        val send = if (ready.kind == Kind.SERVER) toServer(context, entry, ready, call)
+        else toGroup(context, id, ready, call)
+        if (send == null) {
+            // Server only, no usable token. setServer starts it again.
+            if (ready.kind == Kind.SERVER) {
+                db.save(id, ready.copy(signedOut = true))
+                OutboxEvents.changed(id)
+            }
             return null
         }
-        if (call == Call.SEND) db.save(id, delivery.sending())
+        // Saved before the request, so that the same record is sent again if this process dies
+        db.save(id, if (call == Call.SEND) ready.sending() else ready)
         Outbox.inFlight.add(flight)
-        Job(entry, delivery, call, request)
+        Job(call, send)
     }
 
-    private fun request(context: Context, entry: Entry, delivery: Delivery, call: Call): Request? {
+    /** Signs the `undo` the first time. null when the key cannot be used: restoring it starts this again. */
+    private fun prepare(context: Context, delivery: Delivery, call: Call): Delivery? {
+        val key = Identity.key(context)?.takeIf { it.id == delivery.author } ?: return null
+        val group = delivery.groupId
+        val marks = PrefsMarks(context)
+        val hosts = Config(context).group(group)?.hosts ?: delivery.hosts
+        val now = System.currentTimeMillis()
+        if (call == Call.SEND) {
+            val record = delivery.record!!
+            val ahead = record.time() > now + Records.clockOffset(marks, hosts) + Records.AHEAD_MS
+            if (!ahead || delivery.delivered) return delivery
+            // No host has taken it, nor will: the clock was fast when it was signed
+            val data = JSONObject(record.p).getJSONObject("d")
+            val time = Records.nextTime(marks, hosts, now)
+            return delivery.copy(record = Records.sign(
+                key, group, "share", time, Records.shareData(data.getString("url"), data.text("title"))))
+        }
+        if (delivery.undoRecord != null) return delivery
+        val time = Records.nextTime(marks, hosts, now)
+        return delivery.copy(undoRecord = Records.sign(key, group, "undo", time, Records.undoData(delivery.record!!.id)))
+    }
+
+    private fun toGroup(context: Context, id: String, delivery: Delivery, call: Call): (() -> Reply)? {
+        val key = Identity.key(context) ?: return null
+        val record = (if (call == Call.SEND) delivery.record else delivery.undoRecord) ?: return null
         val config = Config(context)
-        if (delivery.kind == Kind.SERVER) {
-            val server = config.server() ?: return null
-            val headers = mapOf("X-API-Key" to server.token)
-            return if (call == Call.SEND) {
-                Request {
-                    Http.request("POST", "${server.url}/analyze", headers,
-                        JSONObject().put("url", entry.url).put("wait", false))
+        val hosts = config.group(delivery.groupId)?.hosts ?: delivery.hosts
+        return {
+            // Undone meanwhile: no need to ask further hosts to take the share
+            config.hostClient().sendRecord(hosts, key, record) {
+                call == Call.SEND && synchronized(Outbox.lock) {
+                    OutboxDb.get(context).entries(id).firstOrNull()?.deliveries
+                        ?.find { it.key == delivery.key }?.cancelRequested ?: true
                 }
-            } else {
-                val shortcode = delivery.shortcode ?: LinkParser.parse(entry.url).shortcode ?: return null
-                Request { Http.request("DELETE", "${server.url}/post/${Uri.encode(shortcode)}", headers) }
             }
         }
-        val hub = config.hub(delivery.origin)
-        if (hub == null) {
-            // Set up but unreadable: the Keystore lost its key
-            if (delivery.origin in config.origins() && !config.isMarkedSignedOut(delivery.origin)) {
-                Outbox.hubSignedOut(context, delivery.origin)
-            }
-            return null
+    }
+
+    private fun toServer(context: Context, entry: Entry, delivery: Delivery, call: Call): (() -> Reply)? {
+        val server = Config(context).server() ?: return null
+        val headers = mapOf("X-API-Key" to server.token)
+        if (call == Call.SEND) return {
+            Http.request("POST", "${server.url}/analyze", headers,
+                JSONObject().put("url", entry.url).put("wait", false))
         }
-        // Another account on the same hub must not send what this one shared
-        if (delivery.userId != null && delivery.userId != hub.userId) return null
-        val headers = mapOf("Authorization" to "Bearer ${hub.key}")
-        val url = "${hub.origin}/v1/shares/${Uri.encode(entry.id)}"
-        return if (call == Call.SEND) {
-            Request(hub.key) {
-                val body = JSONObject().put("url", entry.url).put("group_ids", JSONArray(delivery.groupIds))
-                if (entry.title != null) body.put("title", entry.title)
-                Http.request("PUT", url, headers, body)
-            }
-        } else {
-            Request(hub.key) { Http.request("DELETE", url, headers) }
-        }
+        val shortcode = delivery.shortcode ?: LinkParser.parse(entry.url).shortcode ?: return null
+        return { Http.request("DELETE", "${server.url}/post/${Uri.encode(shortcode)}", headers) }
     }
 }

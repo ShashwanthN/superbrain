@@ -9,7 +9,7 @@ import org.junit.Test
 class DeliveryTest {
     private val server = Delivery(Kind.SERVER, hadBefore = false)
     private val oneTap = Delivery(Kind.SERVER)
-    private val hub = Delivery(Kind.HUB, "https://hub.example", listOf("g1"))
+    private val group = Delivery(Kind.GROUP, "g1")
 
     private fun ok(state: String? = null, status: Int = 200, had: Boolean? = null) =
         Reply(status, saveState = state, alreadySaved = had)
@@ -34,27 +34,32 @@ class DeliveryTest {
     }
 
     @Test
-    fun followsTheHubTable() {
-        val done = hub.send(Reply(200, skipped = listOf("g1")))
+    fun followsTheGroupTable() {
+        val done = group.send(Reply(200))
         assertEquals(State.SENT, done.state)
-        assertEquals(listOf("g1"), done.skipped)
         assertNull(done.pendingCall)
 
-        val signedOut = hub.send(Reply(401))
-        assertEquals(State.WAITING, signedOut.state)
-        assertTrue(signedOut.signedOut)
+        val refused = group.send(Reply(200, refused = "removed"))
+        assertEquals(State.FAILED, refused.state)
+        assertEquals("removed", refused.error)
 
-        for (status in listOf(400, 403, 404, 422)) assertEquals(State.FAILED, hub.send(Reply(status)).state)
-
-        val slow = hub.send(Reply(429, retryAfterSeconds = 30))
+        val slow = group.send(Reply(null, retryAfterSeconds = 30))
         assertEquals(State.WAITING, slow.state)
         assertEquals(31_000, slow.notBefore)
 
-        for (reply in listOf(Reply(500), Reply(503), Reply(302), silent, offline)) {
-            val retry = hub.send(reply)
+        for (reply in listOf(silent, offline)) {
+            val retry = group.send(reply)
             assertEquals(State.WAITING, retry.state)
             assertEquals(Call.SEND, retry.pendingCall)
         }
+    }
+
+    @Test
+    fun aRefusedTokenWaitsForANewOne() {
+        val signedOut = server.send(Reply(401))
+        assertEquals(State.WAITING, signedOut.state)
+        assertTrue(signedOut.signedOut)
+        assertTrue(server.send(ok("queued")).undo(false).afterDelete(Reply(401), 0).signedOut)
     }
 
     @Test
@@ -67,7 +72,7 @@ class DeliveryTest {
 
     @Test
     fun undoBeforeSendingJustDrops() {
-        for (delivery in listOf(server, oneTap, hub, hub.send(offline))) {
+        for (delivery in listOf(server, oneTap, group, group.send(offline))) {
             val undone = delivery.undo(inFlight = false)
             assertEquals(State.CANCELLED, undone.publicState)
             assertNull(undone.pendingCall)
@@ -76,7 +81,7 @@ class DeliveryTest {
 
     @Test
     fun undoAfterAnUnansweredAttemptDeletes() {
-        for (delivery in listOf(server, hub)) {
+        for (delivery in listOf(server, group)) {
             assertEquals(Call.DELETE, delivery.send(silent).undo(false).pendingCall)
         }
         // The user may have had the link already, and nobody has said
@@ -86,17 +91,29 @@ class DeliveryTest {
     }
 
     @Test
-    fun undoAfterSendingDeletesUntilItWorks() {
-        var sent = hub.send(Reply(200)).undo(false)
+    fun undoAfterSendingIsRetriedUntilItWorks() {
+        val sent = group.send(Reply(200)).undo(false)
         assertEquals(State.CANCELLED, sent.publicState)
         assertEquals(Call.DELETE, sent.pendingCall)
-        for (reply in listOf(Reply(500), Reply(404), offline)) assertEquals(Call.DELETE, sent.afterDelete(reply, 0).pendingCall)
-        sent = sent.afterDelete(Reply(401), 0)
-        assertTrue(sent.signedOut)
-        assertEquals(Call.DELETE, sent.pendingCall)
-        assertNull(sent.afterDelete(Reply(204), 0).pendingCall)
+        for (reply in listOf(offline, silent, Reply(200, refused = "stale"), Reply(null, retryAfterSeconds = 5))) {
+            assertEquals(Call.DELETE, sent.afterDelete(reply, 0).pendingCall)
+        }
+        assertNull(sent.afterDelete(Reply(200), 0).pendingCall)
+        // Nothing to take back from a group that is gone or won't have us
+        for (code in listOf("not_here", "group_deleted", "removed", "invalid")) {
+            val given = sent.afterDelete(Reply(404, refused = code), 0)
+            assertNull(given.pendingCall)
+            assertEquals(code, given.error)
+        }
         // A 404 from the server means the post is already gone
         assertNull(server.send(ok("queued")).undo(false).afterDelete(Reply(404), 0).pendingCall)
+    }
+
+    @Test
+    fun undoIsRememberedEvenWhenTheCopyStays() {
+        val known = Delivery(Kind.SERVER, hadBefore = true).send(ok("complete")).undo(false)
+        assertTrue(known.cancelRequested)
+        assertEquals(State.SENT, known.publicState)
     }
 
     @Test
@@ -120,10 +137,14 @@ class DeliveryTest {
 
     @Test
     fun undoWhileTheRequestRunsStillWins() {
-        for (delivery in listOf(server, hub)) {
+        val answers = mapOf(
+            server to listOf(ok("queued", 503), ok("retry", 202), silent),
+            group to listOf(Reply(200), silent),
+        )
+        for ((delivery, replies) in answers) {
             val busy = delivery.sending().undo(inFlight = true)
             assertEquals(State.CANCELLED, busy.publicState)
-            for (reply in listOf(ok("queued", 503), ok("retry", 202), silent)) {
+            for (reply in replies) {
                 val after = busy.afterSend(reply, 0)
                 assertEquals(State.CANCELLED, after.publicState)
                 assertEquals("$delivery $reply", Call.DELETE, after.pendingCall)
@@ -146,23 +167,39 @@ class DeliveryTest {
     @Test
     fun undoWhileRunningAndRefused() {
         assertNull(server.sending().undo(true).afterSend(Reply(400), 0).pendingCall)
-        assertNull(hub.sending().undo(true).afterSend(Reply(422), 0).pendingCall)
-        assertNull(hub.sending().undo(true).afterSend(Reply(401), 0).pendingCall)
+        assertNull(group.sending().undo(true).afterSend(Reply(200, refused = "removed"), 0).pendingCall)
+        // Another host may have taken it before this one refused
+        val maybe = Reply(200, refused = "removed", maybeDelivered = true)
+        assertEquals(Call.DELETE, group.sending().undo(true).afterSend(maybe, 0).pendingCall)
+    }
+
+    /** The process dies after each step; what was stored still ends in the right place. */
+    @Test
+    fun killedBetweenSteps() {
+        // Queued, never started
+        assertEquals(Call.SEND, group.recoverStale().pendingCall)
+        // Marked as sending, request unknown: sent again, and an undo still reaches the hosts
+        val stale = group.sending().recoverStale()
+        assertEquals(Call.SEND, stale.pendingCall)
+        assertEquals(State.SENT, stale.send(Reply(200)).state)
+        assertEquals(Call.DELETE, stale.undo(false).pendingCall)
+        // Undo saved, its request not yet made
+        assertEquals(Call.DELETE, stale.undo(false).recoverStale().pendingCall)
     }
 
     @Test
     fun aKilledRequestCountsAsPossiblyDelivered() {
-        val stale = hub.sending().recoverStale()
+        val stale = group.sending().recoverStale()
         assertEquals(State.WAITING, stale.state)
         assertTrue(stale.delivered)
-        assertEquals(Call.DELETE, hub.sending().undo(false).pendingCall)
+        assertEquals(Call.DELETE, group.sending().undo(false).pendingCall)
         // Undone while running, then the process died
-        assertEquals(Call.DELETE, hub.sending().undo(true).recoverStale().pendingCall)
+        assertEquals(Call.DELETE, group.sending().undo(true).recoverStale().pendingCall)
     }
 
     @Test
     fun undoTwiceChangesNothing() {
-        val once = hub.send(Reply(200)).undo(false)
+        val once = group.send(Reply(200)).undo(false)
         assertEquals(once, once.undo(false))
     }
 }

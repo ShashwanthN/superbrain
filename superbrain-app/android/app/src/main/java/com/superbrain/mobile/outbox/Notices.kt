@@ -84,34 +84,33 @@ object Notices {
         }
     }
 
-    fun shares(context: Context, origin: String, groupId: String, group: String, shares: List<Share>) {
-        val tag = "$origin|$groupId"
+    fun shares(context: Context, groupId: String, group: String, shares: List<Share>, names: Map<String, String>) {
         // Count the ones still waiting to be looked at
         val waiting = context.getSystemService(NotificationManager::class.java).activeNotifications
-            .find { it.tag == tag && it.id == GROUP_ID }
+            .find { it.tag == groupId && it.id == GROUP_ID }
             ?.notification?.extras?.getInt("links") ?: 0
         val count = waiting + shares.size
         val first = shares.first()
-        val text = if (count == 1) "${first.sharerName} shared ${first.title ?: "a link"} in $group"
+        val text = if (count == 1) "${names[first.sharerId] ?: "Someone"} shared ${first.title ?: "a link"} in $group"
         else "$count new links in $group"
         val notice = builder(context, ALERTS, "Group activity", NotificationManager.IMPORTANCE_DEFAULT)
             .setContentTitle(group)
             .setContentText(text)
             .setStyle(NotificationCompat.BigTextStyle().bigText(text))
-            .setContentIntent(open(context, Outbox.groupUri(origin, groupId)))
+            .setContentIntent(open(context, Outbox.groupUri(groupId)))
             .setAutoCancel(true)
         notice.extras.putInt("links", count)
-        show(context, tag, GROUP_ID, notice)
+        show(context, groupId, GROUP_ID, notice)
     }
 
-    fun requests(context: Context, origin: String, count: Int) {
+    fun requests(context: Context, count: Int) {
         val text = if (count == 1) "You have a request to join a group" else "You have $count group requests"
         val notice = builder(context, ALERTS, "Group activity", NotificationManager.IMPORTANCE_DEFAULT)
             .setContentTitle("SuperBrain")
             .setContentText(text)
             .setContentIntent(open(context, Uri.parse("superbrain://requests")))
             .setAutoCancel(true)
-        show(context, origin, REQUESTS_ID, notice)
+        show(context, "requests", REQUESTS_ID, notice)
     }
 
     fun sending(context: Context): ForegroundInfo {

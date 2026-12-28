@@ -9,19 +9,22 @@ import javax.crypto.KeyGenerator
 import javax.crypto.SecretKey
 import javax.crypto.spec.GCMParameterSpec
 
-/** Encrypts the server token and hub keys with a key that never leaves the Android Keystore. */
+/** Encrypts the server token and the person's secret with keys that never leave the Android Keystore. */
 object Secrets {
     private const val ALIAS = "superbrain_outbox"
     private const val STORE = "AndroidKeyStore"
     private const val TRANSFORM = "AES/GCM/NoPadding"
 
-    private fun existingKey(): SecretKey? =
-        KeyStore.getInstance(STORE).apply { load(null) }.getKey(ALIAS, null) as? SecretKey
+    private fun store() = KeyStore.getInstance(STORE).apply { load(null) }
 
-    private fun newKey(): SecretKey {
+    private fun existingKey(alias: String): SecretKey? = store().getKey(alias, null) as? SecretKey
+
+    fun hasKey(alias: String): Boolean = store().containsAlias(alias)
+
+    private fun newKey(alias: String): SecretKey {
         val generator = KeyGenerator.getInstance(KeyProperties.KEY_ALGORITHM_AES, STORE)
         generator.init(
-            KeyGenParameterSpec.Builder(ALIAS, KeyProperties.PURPOSE_ENCRYPT or KeyProperties.PURPOSE_DECRYPT)
+            KeyGenParameterSpec.Builder(alias, KeyProperties.PURPOSE_ENCRYPT or KeyProperties.PURPOSE_DECRYPT)
                 .setBlockModes(KeyProperties.BLOCK_MODE_GCM)
                 .setEncryptionPaddings(KeyProperties.ENCRYPTION_PADDING_NONE)
                 .build()
@@ -35,20 +38,20 @@ object Secrets {
     }
 
     @Synchronized
-    fun encrypt(plain: String): String = try {
-        seal(existingKey() ?: newKey(), plain)
+    fun encrypt(plain: String, alias: String = ALIAS): String = try {
+        seal(existingKey(alias) ?: newKey(alias), plain)
     } catch (e: Exception) {
         // The stored key is unusable: replace it. What it protected reads as signed out.
-        KeyStore.getInstance(STORE).apply { load(null) }.deleteEntry(ALIAS)
-        seal(newKey(), plain)
+        store().deleteEntry(alias)
+        seal(newKey(alias), plain)
     }
 
     /** null when the Keystore has lost the key or the value was made with another one. */
     @Synchronized
-    fun decrypt(sealed: String): String? = try {
+    fun decrypt(sealed: String, alias: String = ALIAS): String? = try {
         val bytes = Base64.decode(sealed, Base64.NO_WRAP)
         val cipher = Cipher.getInstance(TRANSFORM)
-        cipher.init(Cipher.DECRYPT_MODE, existingKey()!!, GCMParameterSpec(128, bytes, 0, 12))
+        cipher.init(Cipher.DECRYPT_MODE, existingKey(alias)!!, GCMParameterSpec(128, bytes, 0, 12))
         String(cipher.doFinal(bytes, 12, bytes.size - 12))
     } catch (e: Exception) {
         null

@@ -15,17 +15,12 @@ import java.util.concurrent.TimeUnit
 /** Changes JavaScript is told about, when it is running. */
 object OutboxEvents {
     const val CHANGED = "superbrainOutboxChanged"
-    const val HUB_SIGNED_OUT = "superbrainHubSignedOut"
 
     @Volatile
     var listener: ((name: String, value: String) -> Unit)? = null
 
     fun changed(id: String) {
         listener?.invoke(CHANGED, id)
-    }
-
-    fun hubSignedOut(origin: String) {
-        listener?.invoke(HUB_SIGNED_OUT, origin)
     }
 }
 
@@ -46,7 +41,32 @@ object Outbox {
 
     val network: Constraints = Constraints.Builder().setRequiredNetworkType(NetworkType.CONNECTED).build()
 
-    fun enqueue(context: Context, entry: Entry) {
+    /** Queues a link, signing its share records now so that they keep their IDs. */
+    fun share(
+        context: Context, id: String, url: String, title: String?, personal: Delivery?,
+        groupIds: List<String>, oneTap: Boolean,
+    ) {
+        synchronized(lock) {
+            if (OutboxDb.get(context).entries(id).isNotEmpty()) return
+        }
+        val config = Config(context)
+        val groups = if (groupIds.isEmpty()) emptyList() else {
+            val key = Identity.key(context) ?: throw OutboxError("no_identity")
+            val marks = PrefsMarks(context)
+            groupIds.map { group ->
+                val hosts = config.group(group)?.hosts ?: emptyList()
+                val time = Records.nextTime(marks, hosts, System.currentTimeMillis())
+                Delivery(
+                    Kind.GROUP, group, record = Records.sign(key, group, "share", time, Records.shareData(url, title)),
+                    hosts = hosts, author = key.id,
+                )
+            }
+        }
+        val deliveries = listOfNotNull(personal) + groups
+        enqueue(context, Entry(id, url, title, System.currentTimeMillis(), oneTap, deliveries))
+    }
+
+    private fun enqueue(context: Context, entry: Entry) {
         synchronized(lock) {
             if (!OutboxDb.get(context).insert(entry)) return
             entry.deliveries.forEach { schedule(context, entry.id, it) }
@@ -59,6 +79,8 @@ object Outbox {
             val db = OutboxDb.get(context)
             val entry = db.entries(id).firstOrNull() ?: return
             for (delivery in entry.deliveries) {
+                // Signed by a key that has since been replaced: it cannot be taken back
+                if (delivery.kind == Kind.GROUP && delivery.author != Identity.id(context)) continue
                 val busy = flightKey(id, delivery) in inFlight
                 val undone = delivery.undo(busy)
                 db.save(id, undone)
@@ -101,21 +123,40 @@ object Outbox {
 
     /**
      * Schedules everything still owed. [keep] false also restarts waits for backoff.
-     * [only] limits it to one destination key.
+     * [only] limits it to one kind of destination.
      */
-    fun kick(context: Context, keep: Boolean, only: String? = null) {
+    fun kick(context: Context, keep: Boolean, only: Kind? = null) {
         synchronized(lock) {
             val db = OutboxDb.get(context)
             for (entry in db.entries()) {
                 for (delivery in entry.deliveries) {
-                    if (only != null && delivery.key != only) continue
-                    // A new token or key: try again
-                    val current = if (only != null && delivery.signedOut) delivery.copy(signedOut = false) else delivery
+                    if (only != null && delivery.kind != only) continue
+                    // A new token: try again
+                    val current = if (only == Kind.SERVER && delivery.signedOut) delivery.copy(signedOut = false) else delivery
                     if (current != delivery) db.save(entry.id, current)
                     schedule(context, entry.id, current, keep)
                 }
             }
         }
+    }
+
+    /** The key is gone or replaced: what it still owes groups can never be sent. */
+    fun dropGroups(context: Context) {
+        val changed = mutableListOf<String>()
+        synchronized(lock) {
+            val db = OutboxDb.get(context)
+            for (entry in db.entries()) {
+                val owed = entry.deliveries.filter { it.kind == Kind.GROUP && it.pendingCall != null }
+                if (owed.isEmpty()) continue
+                owed.forEach {
+                    db.deleteDelivery(entry.id, it.key)
+                    WorkManager.getInstance(context).cancelUniqueWork(workName(flightKey(entry.id, it)))
+                }
+                if (owed.size == entry.deliveries.size) db.delete(entry.id)
+                changed += entry.id
+            }
+        }
+        changed.forEach { OutboxEvents.changed(it) }
     }
 
     /** Removes settled entries. One that still owes a request is kept. */
@@ -130,15 +171,5 @@ object Outbox {
         }
     }
 
-    /** A hub refused [key], or the Keystore lost it (null). */
-    fun hubSignedOut(context: Context, origin: String, key: String? = null) {
-        if (!Config(context).markSignedOut(origin, key)) return
-        ShareTargets.publish(context)
-        AlertsWorker.updateSchedule(context)
-        OutboxEvents.hubSignedOut(origin)
-    }
-
-    fun groupUri(origin: String, groupId: String): Uri = Uri.parse(
-        "superbrain://group?hub=${Uri.encode(origin)}&id=${Uri.encode(groupId)}"
-    )
+    fun groupUri(groupId: String): Uri = Uri.parse("superbrain://group?id=${Uri.encode(groupId)}")
 }

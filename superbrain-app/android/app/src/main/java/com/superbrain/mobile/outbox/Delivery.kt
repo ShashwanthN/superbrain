@@ -5,7 +5,7 @@ package com.superbrain.mobile.outbox
  * so that it can be unit tested on the JVM.
  */
 
-enum class Kind { SERVER, HUB }
+enum class Kind { SERVER, GROUP }
 
 enum class State { WAITING, SENDING, SENT, FAILED, CANCELLED }
 
@@ -46,16 +46,14 @@ data class Reply(
     /** Server only: whether the user had this link before the request. null: it did not say. */
     val alreadySaved: Boolean? = null,
     val retryAfterSeconds: Long? = null,
-    val skipped: List<String> = emptyList(),
+    /** Group only: a host will not take the record, and this is why. */
+    val refused: String? = null,
 )
 
 data class Delivery(
     val kind: Kind,
-    /** Hub origin; empty for the server. */
-    val origin: String = "",
-    val groupIds: List<String> = emptyList(),
-    /** The hub account this was shared from; another account must not send it. */
-    val userId: String? = null,
+    /** Empty for the server. */
+    val groupId: String = "",
     /**
      * Server only. null: not known (a one-tap share), so taken from the reply. While it is not
      * known an undo leaves the personal copy alone.
@@ -66,16 +64,26 @@ data class Delivery(
     val cancelRequested: Boolean = false,
     /** A request may have reached the other side. */
     val delivered: Boolean = false,
-    /** A DELETE has to be made to finish an undo. */
+    /** A request has to be made to finish an undo: a DELETE, or an `undo` record for a group. */
     val deletePending: Boolean = false,
+    /** Server only. */
     val signedOut: Boolean = false,
     /** Not to be tried before this time (429). */
     val notBefore: Long = 0,
     val shortcode: String? = null,
     val saveState: String? = null,
-    val skipped: List<String> = emptyList(),
+    /** Why it failed. */
+    val error: String? = null,
+    /** Group only: the share, signed when it was queued, so that its ID is fixed. */
+    val record: SignedRecord? = null,
+    /** Group only: the `undo`, made when it is first sent. */
+    val undoRecord: SignedRecord? = null,
+    /** Group only: the hosts when it was queued, for when the group is no longer listed. */
+    val hosts: List<HostRef> = emptyList(),
+    /** Group only: who signed. */
+    val author: String = "",
 ) {
-    val key: String get() = if (kind == Kind.SERVER) "server" else "hub:$origin"
+    val key: String get() = if (kind == Kind.SERVER) "server" else "group:$groupId"
 
     /** The request that is still owed, if any. */
     val pendingCall: Call?
@@ -89,8 +97,8 @@ data class Delivery(
     val publicState: State get() = if (cancelRequested && state != State.SENT) State.CANCELLED else state
 }
 
-/** Whether an undo has to remove the copy the server holds. */
-private fun Delivery.mayDeleteFromServer(): Boolean = kind == Kind.HUB || hadBefore == false
+/** Whether an undo has to remove the copy the other side holds. */
+private fun Delivery.mayDeleteFromServer(): Boolean = kind == Kind.GROUP || hadBefore == false
 
 /** Undo. [inFlight] is true while a request for this delivery is running. */
 fun Delivery.undo(inFlight: Boolean): Delivery {
@@ -100,7 +108,7 @@ fun Delivery.undo(inFlight: Boolean): Delivery {
     return when (state) {
         State.SENT ->
             if (mayDeleteFromServer()) copy(cancelRequested = true, state = State.CANCELLED, deletePending = true)
-            else this // the user had this link before, or may have: the personal copy stays
+            else copy(cancelRequested = true) // the user had this link before, or may have: it stays
         State.FAILED, State.CANCELLED -> copy(cancelRequested = true)
         State.WAITING, State.SENDING -> {
             // An earlier attempt may have got through even though no answer came back
@@ -125,9 +133,11 @@ fun Delivery.recoverStale(): Delivery {
     return if (cancelRequested) recovered.copy(cancelRequested = false).undo(false) else recovered
 }
 
+private fun later(now: Long, seconds: Long?) = now + (seconds ?: 60).coerceIn(1, 86_400) * 1000
+
 /** Applies the answer to a SEND. */
 fun Delivery.afterSend(reply: Reply, now: Long): Delivery =
-    if (kind == Kind.SERVER) afterServer(reply) else afterHub(reply, now)
+    if (kind == Kind.SERVER) afterServer(reply) else afterGroup(reply, now)
 
 private fun Delivery.afterServer(reply: Reply): Delivery {
     val outcome = decideSave(reply.status, reply.saveState, reply.shortcode)
@@ -140,6 +150,8 @@ private fun Delivery.afterServer(reply: Reply): Delivery {
         shortcode = outcome.shortcode ?: shortcode,
         saveState = outcome.saveState ?: saveState,
     )
+    // The token is refused: wait for another one
+    if (reply.status == 401 && !cancelRequested) return copy(state = State.WAITING, signedOut = true)
     return when (outcome.action) {
         SaveAction.ACCEPTED -> when {
             !cancelRequested -> seen.copy(state = State.SENT)
@@ -154,39 +166,38 @@ private fun Delivery.afterServer(reply: Reply): Delivery {
     }
 }
 
-private fun Delivery.afterHub(reply: Reply, now: Long): Delivery {
-    val status = reply.status
-    val seen = copy(delivered = delivered || status != null || reply.maybeDelivered)
-    // The hub remembers an undo that arrives early, so DELETE is safe whenever in doubt
-    fun cancelled(needsDelete: Boolean) = seen.copy(state = State.CANCELLED, deletePending = needsDelete)
+private fun Delivery.afterGroup(reply: Reply, now: Long): Delivery {
+    val accepted = reply.refused == null && reply.status == 200
+    val seen = copy(delivered = delivered || accepted || reply.maybeDelivered)
+    val wait = if (reply.retryAfterSeconds == null) 0 else later(now, reply.retryAfterSeconds)
+    // Hosts remember an undo that arrives early, so sending one is safe whenever in doubt
     return when {
-        status != null && status in 200..299 ->
-            if (cancelRequested) cancelled(true)
-            else seen.copy(state = State.SENT, skipped = reply.skipped)
-        status == 401 ->
-            if (cancelRequested) cancelled(delivered)
-            else copy(state = State.WAITING, signedOut = true)
-        status == 429 -> {
-            val later = now + (reply.retryAfterSeconds ?: 60).coerceIn(1, 86_400) * 1000
-            if (cancelRequested) cancelled(delivered).copy(notBefore = later)
-            else copy(state = State.WAITING, notBefore = later)
-        }
-        status != null && status in 400..499 ->
-            if (cancelRequested) cancelled(delivered) else seen.copy(state = State.FAILED)
-        else ->
-            if (cancelRequested) cancelled(seen.delivered) else seen.copy(state = State.WAITING)
+        cancelRequested -> seen.copy(state = State.CANCELLED, deletePending = seen.delivered, notBefore = wait)
+        accepted -> seen.copy(state = State.SENT, notBefore = 0)
+        reply.refused != null -> seen.copy(state = State.FAILED, error = reply.refused)
+        else -> seen.copy(state = State.WAITING, notBefore = wait)
     }
 }
 
-/** Applies the answer to an undo's DELETE. It stays pending until it works. */
+/** An `undo` refused for one of these will be refused every time. */
+private val UNDO_HOPELESS = setOf("not_here", "group_deleted", "removed", "invalid")
+
+/** Applies the answer to an undo's request. It stays pending until it works or cannot. */
 fun Delivery.afterDelete(reply: Reply, now: Long): Delivery {
+    val done = copy(deletePending = false, signedOut = false, notBefore = 0)
     val status = reply.status
+    if (kind == Kind.GROUP) return when {
+        reply.refused in UNDO_HOPELESS -> done.copy(error = reply.refused)
+        reply.refused == null && status == 200 -> done
+        reply.retryAfterSeconds != null -> copy(notBefore = later(now, reply.retryAfterSeconds))
+        else -> this
+    }
     return when {
-        status != null && status in 200..299 -> copy(deletePending = false, signedOut = false, notBefore = 0)
+        status != null && status in 200..299 -> done
         // Already gone from the server
-        status == 404 && kind == Kind.SERVER -> copy(deletePending = false, notBefore = 0)
-        status == 401 && kind == Kind.HUB -> copy(signedOut = true)
-        status == 429 -> copy(notBefore = now + (reply.retryAfterSeconds ?: 60).coerceIn(1, 86_400) * 1000)
+        status == 404 -> done
+        status == 401 -> copy(signedOut = true)
+        status == 429 -> copy(notBefore = later(now, reply.retryAfterSeconds))
         else -> this
     }
 }
