@@ -326,8 +326,8 @@
    "input": "https://example.com/a and https://example.com/b",
    "valid": true,
    "content_type": "webpage",
-   "link_id": "WP_801cf69af75cf853",
-   "url": "https://example.com/a and https://example.com/b"
+   "link_id": "WP_2dce0a4c50441bfc",
+   "url": "https://example.com/a"
   },
   {
    "input": "Check it out (https://example.com/x)",
@@ -469,6 +469,41 @@
    "link_id": null,
    "url": "http://printer.local/",
    "private": true
+  },
+  {
+   "input": "https://example.com/a and more text",
+   "valid": true,
+   "content_type": "webpage",
+   "link_id": "WP_2dce0a4c50441bfc",
+   "url": "https://example.com/a"
+  },
+  {
+   "input": "https://example.com/a, worth a read",
+   "valid": true,
+   "content_type": "webpage",
+   "link_id": "WP_2dce0a4c50441bfc",
+   "url": "https://example.com/a"
+  },
+  {
+   "input": "https://example.com/a\nSent from my phone",
+   "valid": true,
+   "content_type": "webpage",
+   "link_id": "WP_2dce0a4c50441bfc",
+   "url": "https://example.com/a"
+  },
+  {
+   "input": "https://www.instagram.com/reel/DUQD-t2DC1D/ so good",
+   "valid": true,
+   "content_type": "instagram",
+   "link_id": "DUQD-t2DC1D",
+   "url": "https://www.instagram.com/reel/DUQD-t2DC1D/"
+  },
+  {
+   "input": "https://youtu.be/dQw4w9WgXcQ watch this",
+   "valid": true,
+   "content_type": "youtube",
+   "link_id": "YT_dQw4w9WgXcQ",
+   "url": "https://www.youtube.com/watch?v=dQw4w9WgXcQ"
   }
  ]
 }

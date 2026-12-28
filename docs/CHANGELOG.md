@@ -25,6 +25,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **Several Server Processes**: Only one process runs the queue, and another takes over if it dies. Processes no longer take over each other's analyses.
 - **Access Token Reset**: A reset now applies to every server process at once.
 - **Stopping an Analysis**: Deleting a post or its queue entry stops the analysis whichever process runs it. An analysis also stops with its server and is redone at the next start.
+- **Links With Text**: Sharing a link followed by other text now saves the link itself, not the whole text.
 - **UI Performance**: Resolved 15-20s navigation freezes when navigating to Settings or Library screens by returning cached data instantly and pushing blocking calls to the background.
 - **UI Fix**: Fixed a visual bug where the 'Analyzing...' placeholder cards on the Home Screen were erroneously deleted from the feed after using the Share Intent.
 - **Visual Polish**: Converted remaining text emojis (brain, heart) in app screens to native Ionicons.

@@ -245,10 +245,10 @@ def validate_link(url: str) -> dict:
 
     url = url.strip()
 
-    # ── Step 1: If input is "Title https://url" style text, extract the URL ──
-    # Only attempt extraction when the full string doesn't parse as a URL
+    # ── Step 1: If input is text with a URL in it, before or after words, extract it ──
+    # A URL has no whitespace. One without any stays as it is, so its ID is stable
     _quick = urlparse(url)
-    if _quick.scheme not in ("http", "https"):
+    if _quick.scheme not in ("http", "https") or re.search(r"\s", url):
         matches = _URL_IN_TEXT_RE.findall(url)
         if matches:
             url = matches[0].rstrip(".,);")

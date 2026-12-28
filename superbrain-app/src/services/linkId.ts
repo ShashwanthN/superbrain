@@ -23,6 +23,7 @@ export type ParsedLink = {
 const PY_SPACE =
   '\\t\\n\\x0b\\f\\r\\x1c-\\x1f \\x85\\xa0\\u1680\\u2000-\\u200a\\u2028\\u2029\\u202f\\u205f\\u3000';
 const STRIP_RE = new RegExp(`^[${PY_SPACE}]+|[${PY_SPACE}]+$`, 'g');
+const SPACE_RE = new RegExp(`[${PY_SPACE}]`);
 const URL_IN_TEXT_RE = new RegExp(`https?://[^${PY_SPACE}"<>]+`, 'i');
 
 const INSTAGRAM_DOMAINS = ['instagram.com', 'www.instagram.com', 'instagr.am', 'www.instagr.am'];
@@ -104,9 +105,9 @@ function youtubeId(netloc: string, path: string, query: string): string | null {
 export function parseLink(text: string): ParsedLink {
   let url = (text || '').replace(STRIP_RE, '');
 
-  // "Title https://url" style text: take the URL out of it
+  // Text with a URL in it, before or after words: take the URL out of it
   const quick = splitUrl(url).scheme;
-  if (quick !== 'http' && quick !== 'https') {
+  if ((quick !== 'http' && quick !== 'https') || SPACE_RE.test(url)) {
     const match = url.match(URL_IN_TEXT_RE);
     if (match) url = match[0].replace(/[.,);]+$/, '');
   }
