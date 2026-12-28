@@ -5,7 +5,7 @@ and the configurable TOKEN_FILE persistent path.
 
 Root cause under test: /connect-info is intentionally unauthenticated (the
 mobile app uses it to auto-fill onboarding), so it must never return the
-Access Token when ENVIRONMENT=production.
+Access Token.
 """
 
 import importlib
@@ -45,38 +45,30 @@ def _restore_api_state():
     importlib.reload(api_module)
 
 
-def test_connect_info_includes_token_outside_production(monkeypatch):
-    """Default/dev/local onboarding behavior is preserved."""
-    monkeypatch.setattr(api_module, "IS_PRODUCTION", False)
-
-    response = client.get("/connect-info")
-
-    assert response.status_code == 200
-    assert response.json()["token"] == API_TOKEN
-
-
-def test_connect_info_never_discloses_token_in_production(monkeypatch):
+def test_connect_info_never_includes_token():
     """The security requirement under test: an unauthenticated GET to
-    /connect-info in production must never return the Access Token."""
-    monkeypatch.setattr(api_module, "IS_PRODUCTION", True)
-
+    /connect-info must never return the Access Token."""
     response = client.get("/connect-info")
 
     assert response.status_code == 200
     body = response.json()
     assert "token" not in body
+    assert API_TOKEN not in response.text
     # Sanity: the rest of the onboarding payload is still present.
     assert body["name"] == "SuperBrain"
+    assert "version" in body
     assert "url" in body
 
 
-def test_connect_info_production_hides_token_even_with_valid_api_key(monkeypatch):
-    """/connect-info takes no auth dependency at all; confirm production
-    hides the token even when the caller happens to supply a valid key,
-    since the route itself — not an auth check — must gate disclosure."""
-    monkeypatch.setattr(api_module, "IS_PRODUCTION", True)
+@pytest.mark.parametrize("environment", ["production", "development"])
+def test_connect_info_hides_token_in_every_environment(monkeypatch, environment):
+    """No ENVIRONMENT value, nor a valid key, turns disclosure on."""
+    monkeypatch.setenv("ENVIRONMENT", environment)
+    reloaded = importlib.reload(api_module)
 
-    response = client.get("/connect-info", headers={"X-API-Key": API_TOKEN})
+    response = TestClient(reloaded.app).get(
+        "/connect-info", headers={"X-API-Key": reloaded.API_TOKEN}
+    )
 
     assert response.status_code == 200
     assert "token" not in response.json()

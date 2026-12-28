@@ -21,6 +21,7 @@ from datetime import datetime
 import logging
 import secrets
 import string
+import tempfile
 import threading
 import time
 from pathlib import Path
@@ -28,6 +29,7 @@ from pathlib import Path
 # Import database module
 from core.database import get_db
 from core.link_checker import validate_link
+from core.url_guard import safe_get
 
 # Configure logging
 logging.basicConfig(
@@ -46,12 +48,6 @@ def generate_api_token(length=8):
 def is_valid_api_token_format(token: str) -> bool:
     """Validate token format: exactly 8 alphanumeric chars."""
     return len(token) == 8 and token.isalnum()
-
-# Deployment environment. Defaults to "development" to preserve existing
-# local/onboarding behavior; Coolify/production deployments set
-# ENVIRONMENT=production (already the default in backend/docker-compose.yml).
-ENVIRONMENT = os.getenv("ENVIRONMENT", "development")
-IS_PRODUCTION = ENVIRONMENT.strip().lower() == "production"
 
 # Persistent token path. Configurable via TOKEN_FILE so deployments (e.g.
 # Coolify with TOKEN_FILE=/app/data/token.txt) can point it at a persistent
@@ -119,6 +115,7 @@ app.add_middleware(
     allow_credentials=False if allowed_origins == ["*"] else True,
     allow_methods=["GET", "POST", "PUT", "DELETE", "OPTIONS"],
     allow_headers=["Content-Type", "Authorization", "X-API-Key"],
+    expose_headers=["X-SuperBrain-Shortcode", "X-SuperBrain-Save-State"],
 )
 
 # Security headers middleware
@@ -184,11 +181,96 @@ if db.is_connected():
     if recovered > 0:
         logger.info(f"🔄 Recovered {recovered} interrupted items from previous session")
 
+MAX_ATTEMPTS = 3  # total tries for a queued item before it is dropped
+
+
+def _reschedule_or_drop(db, shortcode: str, url: str):
+    """A queued item failed: retry it in an hour, up to MAX_ATTEMPTS tries."""
+    item = db.get_queue_item(shortcode)
+    if not item or item['status'] != 'processing':
+        return  # deleted, or already rescheduled
+    if (item['attempts'] or 0) + 1 < MAX_ATTEMPTS:
+        content_type = item['content_type'] or validate_link(url)['content_type']
+        db.queue_for_retry(shortcode, url, content_type, 'analysis_failed', retry_hours=1)
+    else:
+        logger.error(f"❌ [{shortcode}] Giving up after {MAX_ATTEMPTS} attempts")
+        db.remove_from_queue(shortcode)
+
+
+def process_next_queue_item(db):
+    """Claim the first queued item, if there is a free slot, and analyze it."""
+    queue = db.get_queue()
+    if not queue:
+        return
+    item = queue[0]  # Get first item
+    shortcode = item['shortcode']
+    url = item['url']
+
+    if not db.mark_processing(shortcode, url, max_concurrent):
+        return
+
+    logger.info(f"📋 Queue alert: Processing next in queue")
+    logger.info(f"📊 Queue status: {len(queue) - 1} remaining after this | Starting: {shortcode}")
+    logger.info(f"📤 [{shortcode}] Starting analysis from queue...")
+
+    # Run analysis
+    try:
+        # Nothing reads a pipe while we wait, and a full pipe would hang the
+        # child: discard stdout and spool stderr to a file.
+        with tempfile.TemporaryFile() as err:
+            process = subprocess.Popen(
+                [sys.executable, "main.py", url],
+                cwd=Path(__file__).parent,
+                stdout=subprocess.DEVNULL,
+                stderr=err,
+                env={**os.environ, 'PYTHONIOENCODING': 'utf-8'},
+            )
+
+            # Register so delete_post can kill it
+            with _active_processes_lock:
+                _active_processes[shortcode] = process
+
+            # Wait for completion
+            try:
+                process.wait(timeout=600)
+            except subprocess.TimeoutExpired:
+                logger.error(f"❌ [{shortcode}] Process timed out after 10 minutes. Killing...")
+                process.kill()
+                process.wait()
+
+            # delete_post takes the entry out before killing the process
+            with _active_processes_lock:
+                deleted = _active_processes.pop(shortcode, None) is None
+
+            err.seek(max(0, err.seek(0, os.SEEK_END) - 1000))
+            stderr_tail = err.read().decode('utf-8', errors='replace').strip()
+
+        row = db.get_queue_item(shortcode)
+        if deleted or row is None:
+            logger.info(f"🛑 [{shortcode}] Analysis stopped (post was deleted)")
+        elif process.returncode == 0 and db.check_cache(shortcode):
+            logger.info(f"✅ Queue item completed: {shortcode}")
+            db.remove_from_queue(shortcode)
+        elif process.returncode == 2 and row['status'] == 'retry':
+            # main.py queued this item for retry — keep the row
+            logger.info(f"⏰ [{shortcode}] Quota exhausted — moved to retry queue")
+        else:
+            logger.error(f"❌ Queue item failed (rc={process.returncode}): {shortcode}\n{stderr_tail}")
+            _reschedule_or_drop(db, shortcode, url)
+
+    except Exception as e:
+        with _active_processes_lock:
+            _active_processes.pop(shortcode, None)
+        logger.error(f"❌ Error processing queue item {shortcode}: {e}")
+        _reschedule_or_drop(db, shortcode, url)
+
+
 # Background worker to process queue
 def queue_worker():
     """Background thread that processes queued items automatically"""
     logger.info("🔧 Queue worker thread started")
     _retry_check_counter = 0
+    worker_db = db  # bound once, so tests can swap `db` without racing this thread
     
     while True:
         try:
@@ -196,7 +278,7 @@ def queue_worker():
             _retry_check_counter += 1
             if _retry_check_counter >= 30:
                 _retry_check_counter = 0
-                ready = db.get_retry_ready()
+                ready = worker_db.get_retry_ready()
                 if ready:
                     logger.info(f"🔄 Promoting {len(ready)} retry-ready item(s) back to queue")
                     for r_item in ready:
@@ -204,74 +286,9 @@ def queue_worker():
                             f"   ↩ {r_item['shortcode']} "
                             f"(reason={r_item['reason']}, attempts={r_item['attempts']})"
                         )
-                        db.add_to_queue(r_item['shortcode'], r_item['url'])
+                        worker_db.add_to_queue(r_item['shortcode'], r_item['url'])
 
-            # Check if we have capacity
-            processing = db.get_processing()
-            if len(processing) < max_concurrent:
-                # Get next item from queue
-                queue = db.get_queue()
-                if queue:
-                    item = queue[0]  # Get first item
-                    shortcode = item['shortcode']
-                    url = item['url']
-                    
-                    logger.info(f"📋 Queue alert: Processing next in queue")
-                    logger.info(f"📊 Queue status: {len(queue) - 1} remaining after this | Starting: {shortcode}")
-                    logger.info(f"📤 [{shortcode}] Starting analysis from queue...")
-                    
-                    # Mark as processing
-                    db.mark_processing(shortcode)
-                    
-                    # Run analysis
-                    try:
-                        process = subprocess.Popen(
-                            [sys.executable, "main.py", url],
-                            cwd=Path(__file__).parent,
-                            stdout=subprocess.PIPE,
-                            stderr=subprocess.PIPE,
-                            text=True,
-                            encoding="utf-8",
-                            bufsize=1
-                        )
-
-                        # Register so delete_post can kill it
-                        with _active_processes_lock:
-                            _active_processes[shortcode] = process
-
-                        # Wait for completion
-                        try:
-                            process.wait(timeout=600)
-                        except subprocess.TimeoutExpired:
-                            logger.error(f"❌ [{shortcode}] Process timed out after 10 minutes. Killing...")
-                            process.kill()
-                            process.wait()
-                            db.remove_from_queue(shortcode)
-                            continue
-
-                        with _active_processes_lock:
-                            _active_processes.pop(shortcode, None)
-
-                        # If the post was deleted while processing, skip queue cleanup
-                        # (delete_post already called remove_from_queue)
-                        if process.returncode == -9 or process.returncode == -15:
-                            logger.info(f"🛑 [{shortcode}] Analysis killed (post was deleted)")
-                        elif process.returncode == 0:
-                            logger.info(f"✅ Queue item completed: {shortcode}")
-                            db.remove_from_queue(shortcode)
-                        elif process.returncode == 2:
-                            # main.py queued this item for retry — status already set in DB
-                            logger.info(f"⏰ [{shortcode}] Quota exhausted — moved to retry queue")
-                            db.remove_from_queue(shortcode)
-                        else:
-                            logger.error(f"❌ Queue item failed (rc={process.returncode}): {shortcode}")
-                            db.remove_from_queue(shortcode)
-
-                    except Exception as e:
-                        with _active_processes_lock:
-                            _active_processes.pop(shortcode, None)
-                        logger.error(f"❌ Error processing queue item {shortcode}: {e}")
-                        db.remove_from_queue(shortcode)
+            process_next_queue_item(worker_db)
             
             # Sleep before next check
             time.sleep(5)
@@ -429,8 +446,25 @@ async def get_caption(url: str, token: str = Depends(verify_token)):
         }
 
 
+# Strong references to analyses that must outlive a cancelled request
+_analysis_tasks: set = set()
+
+_SAVE_STATE_BY_STATUS = {409: "processing", 503: "queued", 202: "retry"}
+
+
+def _save_headers(shortcode: str, state: str) -> dict:
+    return {"X-SuperBrain-Shortcode": shortcode, "X-SuperBrain-Save-State": state}
+
+
+def _analysis_task_done(task):
+    _analysis_tasks.discard(task)
+    if not task.cancelled():
+        task.exception()  # retrieved here in case the request is gone
+
+
 @app.post("/analyze", response_model=AnalysisResponse)
-async def analyze_instagram(request: AnalyzeRequest, token: str = Depends(verify_token)):
+async def analyze_instagram(request: AnalyzeRequest, response: Response,
+                            token: str = Depends(verify_token)):
     """
     Analyze content from URL (Instagram, YouTube, or web page)
 
@@ -455,23 +489,41 @@ async def analyze_instagram(request: AnalyzeRequest, token: str = Depends(verify
         raise HTTPException(status_code=400, detail=f"Invalid URL: {str(e)}")
     
     logger.info(f"📥 New request: {shortcode}")
-    
+
+    # Shielded so a cancelled request can't abandon a claimed slot half-way
+    task = asyncio.create_task(
+        _analyze_link(request, shortcode, content_type, url_str, start_time)
+    )
+    _analysis_tasks.add(task)
+    task.add_done_callback(_analysis_task_done)
+    try:
+        result = await asyncio.shield(task)
+    except HTTPException as he:
+        he.headers = _save_headers(shortcode, _SAVE_STATE_BY_STATUS.get(he.status_code, "failed"))
+        raise
+    response.headers.update(_save_headers(shortcode, "complete"))
+    return result
+
+
+async def _analyze_link(request: AnalyzeRequest, shortcode: str, content_type: str,
+                        url_str: str, start_time: datetime) -> AnalysisResponse:
     # Initialize database connection
     db = get_db()
+    claimed = False  # only a row this request claimed may be released
     
     try:
         # Step 1: Check database cache first
         logger.info(f"🔍 [{shortcode}] Checking database cache...")
         cached_result = db.check_cache(shortcode)
         
-        if cached_result:
-            # Force re-analyze: hard-delete existing record and proceed with fresh analysis
-            if request.force:
-                logger.info(f"🔄 [{shortcode}] Force re-analyze requested — clearing cached data")
-                db.hard_delete_post(shortcode)
-                cached_result = None  # fall through to fresh analysis
+        # Force re-analyze: the old record is only dropped once we know this
+        # request won't just get a 409
+        force_reanalyze = bool(cached_result) and request.force
+        if force_reanalyze:
+            cached_result = None  # fall through to fresh analysis
+        elif cached_result:
             # Restore soft-deleted post if user is re-adding it
-            elif cached_result.get('is_hidden') == 1:
+            if cached_result.get('is_hidden') == 1:
                 db.restore_post(shortcode)
                 cached_result['is_hidden'] = 0
                 logger.info(f"♻️ [{shortcode}] Restored from soft-delete. Returning cached data.")
@@ -481,6 +533,7 @@ async def analyze_instagram(request: AnalyzeRequest, token: str = Depends(verify
         if cached_result:
             # Filter response
             filtered_data = {
+                'shortcode': shortcode,
                 'url': cached_result.get('url', ''),
                 'username': cached_result.get('username', ''),
                 'content_type': cached_result.get('content_type', content_type),
@@ -505,56 +558,57 @@ async def analyze_instagram(request: AnalyzeRequest, token: str = Depends(verify
         # Step 2: Not in cache - check if already being processed
         logger.info(f"💾 [{shortcode}] Not in cache")
         
-        # Check if already in queue or processing
-        processing_items = db.get_processing()
-        if shortcode in processing_items:
+        # Step 3: Claim the processing slot, or queue if it is taken
+        claimed = db.mark_processing(shortcode, url_str, max_concurrent)
+
+        already_processing = HTTPException(
+            status_code=409,
+            detail="This URL is already being analyzed. Please wait and try again in a moment."
+        )
+        if not claimed and shortcode in db.get_processing():
             logger.warning(f"⏳ [{shortcode}] Already being processed. Please wait...")
-            raise HTTPException(
-                status_code=409, 
-                detail="This URL is already being analyzed. Please wait and try again in a moment."
-            )
-        
-        # Check if URL is already in queue - if so, remove the old queued item
-        queue_items = db.get_queue()
-        for item in queue_items:
-            if item['shortcode'] == shortcode:
-                logger.info(f"🔄 [{shortcode}] Duplicate found in queue - removing old entry and processing fresh request")
-                db.remove_from_queue(shortcode)
-                break
-        
-        # Step 3: Check queue size (re-fetch after potential duplicate removal)
-        queue_items = db.get_queue()
-        if len(processing_items) >= max_concurrent:
+            raise already_processing
+
+        if force_reanalyze:
+            logger.info(f"🔄 [{shortcode}] Force re-analyze requested — clearing cached data")
+            db.hard_delete_post(shortcode)
+
+        if not claimed:
             logger.warning(f"🚦 [{shortcode}] Server busy - 1 post analyzing. Adding to queue...")
-            queue_position = db.add_to_queue(shortcode, request.url)
+            # An item that is already queued keeps its position
+            queue_position = db.add_to_queue(shortcode, url_str)
             if queue_position > 0:
                 logger.info(f"📝 [{shortcode}] ✅ Added to queue at position {queue_position}")
-                logger.info(f"📊 Queue status: {len(queue_items) + 1} waiting | 1 analyzing")
+                logger.info(f"📊 Queue status: {len(db.get_queue())} waiting | 1 analyzing")
                 raise HTTPException(
                     status_code=503,
                     detail=f"Server busy analyzing 1 post. Your request is queued (position: {queue_position}). It will be processed automatically. Check back in a few minutes."
                 )
-            else:
-                raise HTTPException(
-                    status_code=500,
-                    detail="Failed to add to queue. Please try again."
-                )
+            if queue_position == 0:
+                raise already_processing
+            raise HTTPException(
+                status_code=500,
+                detail="Failed to add to queue. Please try again."
+            )
         
         # Step 4: Start processing
+        queue_items = db.get_queue()
         if len(queue_items) > 0:
             logger.info(f"📊 Queue status: {len(queue_items)} waiting | Starting: {shortcode}")
         logger.info(f"🚀 [{shortcode}] Starting analysis...")
-        db.mark_processing(shortcode)
         
         # Run main.py as subprocess — executed in a thread pool so the asyncio
         # event loop stays free to serve /ping and other requests during analysis.
         logger.info(f"📊 [{shortcode}] Phase 1: Downloading content...")
 
         def _run_subprocess() -> tuple:
+            # stderr goes to a file: a full stderr pipe would hang the child
+            # while we are still reading stdout
+            err = tempfile.TemporaryFile(mode='w+', encoding='utf-8', errors='replace')
             proc = subprocess.Popen(
                 [sys.executable, "main.py", url_str],
                 stdout=subprocess.PIPE,
-                stderr=subprocess.PIPE,
+                stderr=err,
                 text=True,
                 encoding='utf-8',
                 env={**os.environ, 'PYTHONIOENCODING': 'utf-8'},
@@ -582,7 +636,9 @@ async def analyze_instagram(request: AnalyzeRequest, token: str = Depends(verify
             proc.wait()
             with _active_processes_lock:
                 _active_processes.pop(shortcode, None)
-            return proc.returncode, ''.join(lines), proc.stderr.read()
+            with err:
+                err.seek(0)
+                return proc.returncode, ''.join(lines), err.read()
 
         try:
             returncode, stdout, stderr = await asyncio.wait_for(
@@ -613,6 +669,10 @@ async def analyze_instagram(request: AnalyzeRequest, token: str = Depends(verify
             # main.py detected quota exhaustion (Instagram block or AI) and queued item for retry.
             # NOTE: Do NOT remove from queue here — main.py already called
             # queue_for_retry() which set status='retry'. Removing would lose it.
+            row = db.get_queue_item(shortcode)
+            if row and row['status'] == 'processing':
+                # main.py could not write the retry; don't leave the slot taken
+                db.queue_for_retry(shortcode, url_str, content_type, 'quota', retry_hours=24)
             logger.info(f"⏰ [{shortcode}] Rate limit or quota exhausted (often Instagram blocking the download). Your request has been queued for automatic retry in 24 hours.")
             raise HTTPException(
                 status_code=202,
@@ -654,6 +714,7 @@ async def analyze_instagram(request: AnalyzeRequest, token: str = Depends(verify
         
         # Filter response
         filtered_data = {
+            'shortcode': shortcode,
             'url': analysis.get('url', ''),
             'username': analysis.get('username', ''),
             'content_type': analysis.get('content_type', content_type),
@@ -682,16 +743,18 @@ async def analyze_instagram(request: AnalyzeRequest, token: str = Depends(verify
     except HTTPException as he:
         # Don't remove from queue for 202 (retry-queued) — the item was
         # intentionally kept in the retry queue by main.py.
-        if he.status_code != 202:
+        if claimed and he.status_code != 202:
             db.remove_from_queue(shortcode)
         raise
     except subprocess.SubprocessError as e:
         logger.error(f"❌ [{shortcode}] Subprocess error: {str(e)}")
-        db.remove_from_queue(shortcode)
+        if claimed:
+            db.remove_from_queue(shortcode)
         raise HTTPException(status_code=500, detail=f"Processing error: {str(e)}")
     except Exception as e:
         logger.error(f"❌ [{shortcode}] Unexpected error: {str(e)}")
-        db.remove_from_queue(shortcode)
+        if claimed:
+            db.remove_from_queue(shortcode)
         raise HTTPException(status_code=500, detail=f"Server error: {str(e)}")
 
 
@@ -1010,10 +1073,8 @@ async def connect_info(request: Request):
     No auth required — used by the mobile app to auto-fill settings.
     The URL is built from the request so it matches whatever address the client used.
 
-    SECURITY: this endpoint is unauthenticated by design (it's what lets the
-    mobile app auto-fill during onboarding), so the Access Token is only
-    ever included when ENVIRONMENT is not "production". In production the
-    token is never disclosed here, regardless of caller.
+    SECURITY: this endpoint is unauthenticated, so it never returns the
+    Access Token. The QR code carries its own token.
     """
     # Build the base URL from the incoming request
     scheme = request.headers.get('x-forwarded-proto', request.url.scheme)
@@ -1026,9 +1087,6 @@ async def connect_info(request: Request):
         "name": "SuperBrain"
     }
 
-    if not IS_PRODUCTION:
-        info["token"] = API_TOKEN
-
     return info
 
 
@@ -1036,11 +1094,15 @@ async def connect_info(request: Request):
 async def analysis_status(shortcode: str, token: str = Depends(verify_token)):
     """
     Check if a post has been analyzed yet.
-    Returns status: 'complete', 'processing', 'queued', or 'not_found'.
+    Returns status: 'complete', 'processing', 'queued', 'retry', or 'not_found'.
     Used by the app to poll for completion after sharing a URL.
     """
     try:
         db = get_db()
+
+        # Read the row before the cache: a result is saved before its row is
+        # removed, so a link that finishes in between is still seen as complete
+        row = db.get_queue_item(shortcode)
 
         # Check if fully analyzed
         cached = db.check_cache(shortcode)
@@ -1060,18 +1122,16 @@ async def analysis_status(shortcode: str, token: str = Depends(verify_token)):
                 }
             }
 
-        # Check if currently processing
-        processing = db.get_processing()
-        if shortcode in processing:
+        if row and row['status'] == 'queued':
+            return {"status": "queued", "shortcode": shortcode, "position": row['position']}
+        if row and row['status'] == 'retry':
+            return {"status": "retry", "shortcode": shortcode, "retry_after": row['retry_after']}
+        if row:
             return {"status": "processing", "shortcode": shortcode}
 
-        # Check if in queue
-        queue = db.get_queue()
-        for i, item in enumerate(queue):
-            if item['shortcode'] == shortcode:
-                return {"status": "queued", "shortcode": shortcode, "position": i + 1}
-
-        return {"status": "not_found", "shortcode": shortcode}
+        # Older servers also said not_found for analyses that were still running,
+        # so tell the app that this one can be believed.
+        return {"status": "not_found", "shortcode": shortcode, "authoritative": True}
 
     except Exception as e:
         logger.error(f"Error checking analysis status for {shortcode}: {e}")
@@ -1448,7 +1508,6 @@ async def export_data(
     """
     import tempfile
     import os
-    import httpx
     
     try:
         db = get_db()
@@ -1475,7 +1534,7 @@ async def export_data(
             zip_path = tmp.name
             tmp.close()
             
-            async def download_image(client, sem, post_dict):
+            async def download_image(sem, post_dict):
                 url = post_dict.get('thumbnail_url') or post_dict.get('thumbnail')
                 if not url:
                     return None
@@ -1518,7 +1577,8 @@ async def export_data(
                 path_in_zip = f"thumbnails/{shortcode}.{ext}"
                 try:
                     async with sem:
-                        resp = await client.get(url, follow_redirects=True, timeout=12.0)
+                        # The address comes from the saved page, so it can't be trusted
+                        resp = await asyncio.to_thread(safe_get, url, timeout=12.0)
                         if resp.status_code == 200:
                             post_dict['thumbnail'] = f"/static/{path_in_zip}"
                             return (path_in_zip, resp.content)
@@ -1529,11 +1589,10 @@ async def export_data(
             # Fetch all thumbnails concurrently in batches
             sem = asyncio.Semaphore(15)
             tasks = []
-            async with httpx.AsyncClient(verify=False) as client:
-                for post in export_payload["posts"]:
-                    tasks.append(download_image(client, sem, post))
-                
-                downloaded_images = await asyncio.gather(*tasks)
+            for post in export_payload["posts"]:
+                tasks.append(download_image(sem, post))
+            
+            downloaded_images = await asyncio.gather(*tasks)
 
             # Write everything to the zip sequentially to save RAM
             with zipfile.ZipFile(zip_path, "w", zipfile.ZIP_DEFLATED) as zip_file:

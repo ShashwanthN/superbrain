@@ -578,7 +578,7 @@ class Database:
             position = (row[0] + 1) if row[0] is not None else 1
 
             now = datetime.utcnow().isoformat()
-            self._conn.execute("""
+            written = self._conn.execute("""
                 INSERT INTO processing_queue (shortcode, url, status, position, added_at, updated_at)
                 VALUES (?, ?, 'queued', ?, ?, ?)
                 ON CONFLICT(shortcode) DO UPDATE SET
@@ -586,9 +586,10 @@ class Database:
                     status     = 'queued',
                     position   = excluded.position,
                     updated_at = excluded.updated_at
-            """, (shortcode, url, position, now, now))
+                WHERE processing_queue.status != 'processing'
+            """, (shortcode, url, position, now, now)).rowcount
             self._conn.commit()
-            return position
+            return position if written else 0
         except Exception as e:
             print(f"[WARNING]  Error adding to queue: {e}")
             return -1
@@ -625,22 +626,47 @@ class Database:
             print(f"[WARNING]  Error getting processing items: {e}")
             return []
 
-    def mark_processing(self, shortcode):
-        """Mark a queued item as currently processing."""
+    def mark_processing(self, shortcode, url, max_concurrent=1):
+        """
+        Atomically claim a processing slot for `shortcode`, creating the row if
+        it was never queued. Returns False if all slots are taken (including
+        when this shortcode already holds one).
+        """
         if not self.is_connected():
             return False
         try:
             now = datetime.utcnow().isoformat()
-            self._conn.execute("""
-                UPDATE processing_queue
-                SET status = 'processing', started_at = ?, updated_at = ?
-                WHERE shortcode = ?
-            """, (now, now, shortcode))
+            # A single statement, so the capacity check and the claim can't be
+            # split by another thread.
+            claimed = self._conn.execute("""
+                INSERT INTO processing_queue
+                    (shortcode, url, status, position, added_at, started_at, updated_at)
+                SELECT ?, ?, 'processing', 0, ?, ?, ?
+                WHERE (SELECT COUNT(*) FROM processing_queue WHERE status = 'processing') < ?
+                ON CONFLICT(shortcode) DO UPDATE SET
+                    status     = 'processing',
+                    started_at = excluded.started_at,
+                    updated_at = excluded.updated_at
+                WHERE processing_queue.status != 'processing'
+            """, (shortcode, url, now, now, now, max_concurrent)).rowcount
             self._conn.commit()
-            return True
+            return claimed > 0
         except Exception as e:
             print(f"[WARNING]  Error marking as processing: {e}")
             return False
+
+    def get_queue_item(self, shortcode):
+        """Return the queue row for `shortcode` (any status), or None."""
+        if not self.is_connected():
+            return None
+        try:
+            cur = self._conn.cursor()
+            cur.execute("SELECT * FROM processing_queue WHERE shortcode = ?", (shortcode,))
+            row = cur.fetchone()
+            return dict(row) if row else None
+        except Exception as e:
+            print(f"[WARNING]  Error getting queue item: {e}")
+            return None
 
     def remove_from_queue(self, shortcode):
         """Remove an item from the queue and compact positions."""
