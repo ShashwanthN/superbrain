@@ -26,7 +26,7 @@
 ### Content Analysis Pipeline
 ✅ **Supported Sources**: Instagram, YouTube, Web pages  
 ✅ **Analysis Types**: Title, summary, category, tags, music ID, transcription  
-✅ **AI Providers**: Groq, Gemini, OpenRouter, Ollama (with fallback)  
+✅ **AI Providers**: Groq, Gemini, OpenRouter, OpenCode, Ollama (with fallback)  
 ✅ **Smart Model Router**: EMA-ranked, auto-healing, 5/30-min cooldowns  
 
 ### Data Management
@@ -292,7 +292,7 @@ python start.py
 # Interactive wizard:
 # 1. Venv setup
 # 2. Dependencies
-# 3. API keys (Groq, Gemini, OpenRouter)
+# 3. API keys (Groq, Gemini, OpenRouter, OpenCode)
 # 4. Ollama (optional)
 # 5. Whisper models (optional)
 # 6. Ngrok tunnel (optional)

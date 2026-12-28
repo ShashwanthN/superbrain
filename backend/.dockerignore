@@ -27,6 +27,8 @@ config/.api_keys
 config/ngrok_token.txt
 config/test_credentials.txt
 config/localtunnel.log
+config/opencode_settings.json
+config/opencode_models.json
 
 # Logs and transient artifacts
 logs/

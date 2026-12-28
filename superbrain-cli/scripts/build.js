@@ -34,6 +34,8 @@ const EXCLUDED_PATHS = new Set([
   'config/test_credentials.txt',
   'config/ngrok_token.txt',
   'config/localtunnel.log',
+  'config/opencode_settings.json',
+  'config/opencode_models.json',
   'static/uploads',
   'tests',
   'test_backend.py',

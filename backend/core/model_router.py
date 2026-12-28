@@ -17,11 +17,13 @@ Inspired by / referencing:
 Priority order (defaults, adjusted dynamically by measured latency):
   TEXT:   Groq → Gemini → OpenRouter (hardcoded best) → Dynamic free OpenRouter → Local Ollama
   VISION: Gemini → Groq Vision → OpenRouter Vision → Local Ollama Vision
+  A model chosen for OpenCode (see core/opencode.py) is tried before all of these.
 
 API keys — store in backend/.api_keys (gitignored), one per line:
     GROQ_API_KEY=gsk_...
     GEMINI_API_KEY=AIza...
     OPENROUTER_API_KEY=sk-or-...
+    OPENCODE_API_KEY=oc_sk_...
 
 Performance state persisted to backend/model_rankings.json (rankings survive restarts).
 Dynamic model list cached in backend/openrouter_free_models.json (refreshed every 6 h).
@@ -33,6 +35,7 @@ CLI:
 """
 
 import os
+import sys
 import json
 import time
 import base64
@@ -40,6 +43,11 @@ import threading
 from pathlib import Path
 from typing import Optional, List, Dict, Any
 from datetime import datetime, timedelta
+
+# Lets this file also run directly as a CLI
+sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
+
+from core import opencode
 
 CONFIG_DIR    = Path(__file__).resolve().parent.parent / "config"
 RANKINGS_FILE = CONFIG_DIR / "model_rankings.json"
@@ -520,6 +528,12 @@ def _has_image_input(m: Dict) -> bool:
     return "image" in str(mods)
 
 
+# Routing keys for the models chosen in the OpenCode settings. The user picked
+# them explicitly, so they rank ahead of every automatic choice.
+OPENCODE_KEYS = {"text": "opencode_text", "vision": "opencode_vision"}
+OPENCODE_BASE_PRIORITY = -100
+
+
 class RateLimitError(Exception):
     pass
 
@@ -553,7 +567,7 @@ class ModelRouter:
 
     def _load_api_keys(self):
         """Load API keys from environment and .api_keys file."""
-        for k in ("GROQ_API_KEY", "GEMINI_API_KEY", "OPENROUTER_API_KEY"):
+        for k in ("GROQ_API_KEY", "GEMINI_API_KEY", "OPENROUTER_API_KEY", "OPENCODE_API_KEY"):
             v = os.environ.get(k)
             if v:
                 self._api_keys[k] = v
@@ -581,13 +595,14 @@ class ModelRouter:
             "groq": bool(self._key("GROQ_API_KEY")),
             "gemini": bool(self._key("GEMINI_API_KEY")),
             "openrouter": bool(self._key("OPENROUTER_API_KEY")),
+            "opencode": bool(self._key("OPENCODE_API_KEY")),
             "ollama": True,  # Always available
         }
 
     def set_api_key(self, provider: str, api_key: str) -> bool:
         """Set an API key for a provider and persist to file."""
         key_name = f"{provider.upper()}_API_KEY"
-        valid_providers = ["GROQ_API_KEY", "GEMINI_API_KEY", "OPENROUTER_API_KEY"]
+        valid_providers = ["GROQ_API_KEY", "GEMINI_API_KEY", "OPENROUTER_API_KEY", "OPENCODE_API_KEY"]
         
         if key_name not in valid_providers:
             return False
@@ -597,12 +612,15 @@ class ModelRouter:
         
         # Persist to file
         self._persist_api_key(key_name, api_key)
+        if provider.lower() == "opencode":
+            opencode.clear_catalog()
+            self._reset_opencode_state()
         return True
 
     def delete_api_key(self, provider: str) -> bool:
         """Delete an API key for a provider."""
         key_name = f"{provider.upper()}_API_KEY"
-        valid_providers = ["GROQ_API_KEY", "GEMINI_API_KEY", "OPENROUTER_API_KEY"]
+        valid_providers = ["GROQ_API_KEY", "GEMINI_API_KEY", "OPENROUTER_API_KEY", "OPENCODE_API_KEY"]
         
         if key_name not in valid_providers:
             return False
@@ -647,6 +665,72 @@ class ModelRouter:
         
         with open(API_KEYS_FILE, "w") as f:
             f.writelines(lines)
+
+    # ── OpenCode: one user-chosen model per task ──────────────────────────────
+
+    def _sync_opencode_models(self):
+        """
+        Load the saved OpenCode choice as routing entries. Read from disk each time
+        because analysis runs in separate processes from the API that saves it.
+        """
+        settings = opencode.load_settings()
+        chosen = settings["models"][settings["plan"]]
+        with self._dynamic_models_lock:
+            for task_type, key in OPENCODE_KEYS.items():
+                model_id = chosen[task_type]
+                if not model_id:
+                    self._dynamic_models.pop(key, None)
+                    continue
+                self._dynamic_models[key] = {
+                    "key": key,
+                    "provider": "opencode",
+                    "plan": settings["plan"],
+                    "model_id": model_id,
+                    "type": task_type,
+                    "base_priority": OPENCODE_BASE_PRIORITY,
+                    "desc": f"[OpenCode {opencode.PLANS[settings['plan']]['name']}] {model_id}",
+                }
+
+    def _reset_opencode_state(self):
+        """Drop cooldowns and errors recorded for a previous key or model."""
+        with self._lock:
+            for key in OPENCODE_KEYS.values():
+                self._state.pop(key, None)
+            try:
+                saved = json.loads(RANKINGS_FILE.read_text())
+                for key in OPENCODE_KEYS.values():
+                    saved.pop(key, None)
+                RANKINGS_FILE.write_text(json.dumps(saved, indent=2))
+            except (OSError, ValueError):
+                pass
+
+    def get_opencode_catalog(self, plan: str, refresh: bool = False) -> Dict[str, Any]:
+        """Return the models available to the saved key on `plan`."""
+        api_key = self._key("OPENCODE_API_KEY")
+        if not api_key:
+            raise opencode.OpenCodeError("Add an OpenCode API key first", 401)
+        return opencode.get_catalog(plan, api_key, refresh)
+
+    def set_opencode_models(self, plan: str, text_model: Optional[str], vision_model: Optional[str]):
+        """Save the plan and models to use. None turns OpenCode off for that task."""
+        opencode.save_settings(plan, text_model, vision_model)
+        self._reset_opencode_state()
+
+    def get_opencode_errors(self) -> Dict[str, Optional[str]]:
+        """Last error per task, as recorded on disk by the analysis processes."""
+        try:
+            saved = json.loads(RANKINGS_FILE.read_text())
+        except (OSError, ValueError):
+            saved = {}
+        return {t: (saved.get(k) or {}).get("last_error") for t, k in OPENCODE_KEYS.items()}
+
+    def _refresh_opencode_catalog(self):
+        if not self._key("OPENCODE_API_KEY"):
+            return
+        try:
+            self.get_opencode_catalog(opencode.load_settings()["plan"])
+        except opencode.OpenCodeError as e:
+            print(f"⚠️ OpenCode model list refresh failed: {e}")
 
     # ── Dynamic OpenRouter free-model discovery (FreeRide approach) ────────────
 
@@ -698,6 +782,7 @@ class ModelRouter:
                 self._refresh_openrouter_models()
                 self._refresh_groq_models()
                 self._refresh_gemini_models()
+                self._refresh_opencode_catalog()
             except Exception as e:
                 print(f"⚠️  Auto-refresh error: {e}")
             time.sleep(OPENROUTER_FREE_CACHE_HOURS * 3600)
@@ -913,6 +998,9 @@ class ModelRouter:
                     saved = json.load(f)
                 for key in MODELS_BY_KEY:
                     self._state[key] = saved.get(key, self._default_model_state(key))
+                for key in OPENCODE_KEYS.values():
+                    if key in saved:
+                        self._state[key] = saved[key]
                 return
             except Exception:
                 pass
@@ -942,6 +1030,8 @@ class ModelRouter:
             return False
         if prov == "openrouter" and not self._key("OPENROUTER_API_KEY"):
             return False
+        if prov == "opencode" and not self._key("OPENCODE_API_KEY"):
+            return False
 
         s = self._state.get(model_key, self._default_model_state_dynamic(model_key))
         if s.get("down_until"):
@@ -970,6 +1060,7 @@ class ModelRouter:
 
     def _ranked_models(self, task_type: str) -> List[str]:
         """Return available model keys for task_type, best first (static + dynamic)."""
+        self._sync_opencode_models()
         static_candidates = [
             k for k, m in MODELS_BY_KEY.items()
             if m["type"] == task_type and self._is_available(k)
@@ -983,6 +1074,8 @@ class ModelRouter:
                     if m["type"] == task_type and self._is_available(k)
                     and k not in MODELS_BY_KEY  # don't double-count
                 ]
+        elif self._is_available(OPENCODE_KEYS["vision"]):
+            dynamic_candidates = [OPENCODE_KEYS["vision"]]
         all_candidates = static_candidates + dynamic_candidates
         return sorted(all_candidates, key=self._effective_priority)
 
@@ -1196,6 +1289,8 @@ class ModelRouter:
                     result = self._gemini_text(m["model_id"], prompt)
                 elif prov == "openrouter":
                     result = self._openrouter_text(m["model_id"], prompt)
+                elif prov == "opencode":
+                    result = opencode.chat(self._key("OPENCODE_API_KEY"), m["plan"], m["model_id"], prompt)
                 elif prov == "ollama":
                     result = self._ollama_text(m["model_id"], prompt)
                 else:
@@ -1243,6 +1338,8 @@ class ModelRouter:
                     result = self._gemini_vision(m["model_id"], prompt, images_b64)
                 elif prov == "openrouter":
                     result = self._openrouter_vision(m["model_id"], prompt, images_b64)
+                elif prov == "opencode":
+                    result = opencode.chat(self._key("OPENCODE_API_KEY"), m["plan"], m["model_id"], prompt, images_b64)
                 elif prov == "ollama":
                     result = self._ollama_vision(m["model_id"], prompt, images_b64)
                 else:
@@ -1327,6 +1424,7 @@ class ModelRouter:
         parts.append("Groq ✓"        if self._key("GROQ_API_KEY")        else "Groq ✗")
         parts.append("Gemini ✓"      if self._key("GEMINI_API_KEY")      else "Gemini ✗")
         parts.append("OpenRouter ✓"  if self._key("OPENROUTER_API_KEY")  else "OpenRouter ✗")
+        parts.append("OpenCode ✓"    if self._key("OPENCODE_API_KEY")    else "OpenCode ✗")
         parts.append("Ollama (fallback)")
         print(f"🌐 Model Router initialised: {' | '.join(parts)}")
 

@@ -6,7 +6,7 @@ A self-hosted AI-powered second brain for Android - save Instagram posts, YouTub
 
 ## Features Included in This Server
 
-- **Multi-provider AI Router**: Automatic load-balancing across Groq, Google Gemini, OpenRouter, and local Ollama.
+- **Multi-provider AI Router**: Automatic load-balancing across Groq, Google Gemini, OpenRouter, and local Ollama, plus an optional OpenCode model of your choice.
 - **Background Music Identification**: Automatic detection of background tracks from Instagram Reels (powered by Shazam).
 - **Audio Transcription**: Groq Whisper API (cloud) with local OpenAI Whisper as an offline fallback.
 - **Docker Support**: Containerized, reproducible deployment ready for servers.

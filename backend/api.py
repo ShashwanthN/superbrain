@@ -1735,6 +1735,11 @@ class ProviderKeyUpdate(BaseModel):
     provider: str
     api_key: str
 
+class OpenCodeSettings(BaseModel):
+    plan: str
+    text_model: Optional[str] = None
+    vision_model: Optional[str] = None
+
 class InstagramCredentials(BaseModel):
     username: Optional[str] = None
     password: Optional[str] = None
@@ -1772,6 +1777,11 @@ async def get_ai_providers(token: str = Depends(verify_token)):
                 "has_key": providers.get("openrouter", False),
                 "key_hint": "sk-or-..." if providers.get("openrouter") else None
             },
+            "opencode": {
+                "name": "OpenCode",
+                "has_key": providers.get("opencode", False),
+                "key_hint": "oc_sk_..." if providers.get("opencode") else None
+            },
             "ollama": {
                 "name": "Ollama (Local)",
                 "has_key": providers.get("ollama", False),
@@ -1788,12 +1798,13 @@ async def set_ai_provider_key(
     """
     Set an API key for an AI provider.
     - Requires API authentication
-    - provider: groq, gemini, or openrouter
+    - provider: groq, gemini, openrouter, or opencode
     """
+    from core import opencode
     from core.model_router import get_router
     import httpx
     
-    valid_providers = ["groq", "gemini", "openrouter"]
+    valid_providers = ["groq", "gemini", "openrouter", "opencode"]
     provider_slug = data.provider.lower()
     if provider_slug not in valid_providers:
         raise HTTPException(
@@ -1819,6 +1830,10 @@ async def set_ai_provider_key(
                 resp = await client.get("https://openrouter.ai/api/v1/auth/key", headers={"Authorization": f"Bearer {data.api_key.strip()}"})
                 if resp.status_code != 200:
                     raise HTTPException(status_code=401, detail="Invalid OpenRouter API Key")
+            elif provider_slug == "opencode":
+                await asyncio.to_thread(opencode.check_key, data.api_key.strip())
+    except opencode.OpenCodeError as e:
+        raise _opencode_http_error(e)
     except httpx.RequestError as e:
         raise HTTPException(status_code=502, detail=f"Network error validating API key: {e}")
     
@@ -1842,7 +1857,7 @@ async def delete_ai_provider_key(
     """
     from core.model_router import get_router
     
-    valid_providers = ["groq", "gemini", "openrouter"]
+    valid_providers = ["groq", "gemini", "openrouter", "opencode"]
     if provider.lower() not in valid_providers:
         raise HTTPException(
             status_code=400,
@@ -1857,6 +1872,90 @@ async def delete_ai_provider_key(
         return {"success": True, "provider": provider, "message": "API key deleted"}
     else:
         raise HTTPException(status_code=500, detail="Failed to delete API key")
+
+def _opencode_http_error(e: Exception) -> HTTPException:
+    """
+    Turn an OpenCodeError into an API error the app can show. A rejected key is
+    a 400: here, 401 would mean the SuperBrain Access Token was wrong.
+    """
+    status = getattr(e, "status", 0)
+    if status == 401:
+        return HTTPException(status_code=400, detail="OpenCode rejected the API key")
+    if status == 403:
+        return HTTPException(status_code=400, detail=f"OpenCode: {e}")
+    return HTTPException(status_code=502, detail=f"OpenCode: {e}")
+
+def _opencode_plan(plan: str) -> str:
+    from core import opencode
+    if plan not in opencode.PLANS:
+        raise HTTPException(status_code=400, detail=f"Invalid plan. Must be one of: {', '.join(opencode.PLANS)}")
+    return plan
+
+@app.get("/settings/opencode")
+def get_opencode_settings(
+    plan: Optional[str] = Query(None, description="zen or go. Defaults to the saved plan."),
+    refresh: bool = Query(False, description="Fetch the model list again instead of using the 6-hour cache."),
+    token: str = Depends(verify_token)
+):
+    """
+    Get the OpenCode models available on a plan and the ones chosen for it.
+    - Requires API authentication
+    """
+    from core import opencode
+    from core.model_router import get_router
+
+    router = get_router()
+    settings = opencode.load_settings()
+    plan = _opencode_plan(plan or settings["plan"])
+    try:
+        catalog = router.get_opencode_catalog(plan, refresh)
+    except opencode.OpenCodeError as e:
+        raise _opencode_http_error(e)
+
+    is_active = plan == settings["plan"]
+    errors = router.get_opencode_errors() if is_active else {}
+    return {
+        "success": True,
+        "active_plan": settings["plan"],
+        "plan": plan,
+        "text_model": settings["models"][plan]["text"],
+        "vision_model": settings["models"][plan]["vision"],
+        "text_error": errors.get("text"),
+        "vision_error": errors.get("vision"),
+        "fetched_at": catalog["fetched_at"],
+        "models": [
+            {k: v for k, v in m.items() if k not in ("temperature", "effort")}
+            for m in catalog["models"]
+        ],
+    }
+
+@app.put("/settings/opencode")
+def set_opencode_settings(data: OpenCodeSettings, token: str = Depends(verify_token)):
+    """
+    Choose the OpenCode plan and models. A null model leaves that task to the other providers.
+    - Requires API authentication
+    """
+    from core import opencode
+    from core.model_router import get_router
+
+    router = get_router()
+    plan = _opencode_plan(data.plan)
+    try:
+        models = {m["id"]: m for m in router.get_opencode_catalog(plan)["models"]}
+        if plan == "go" and opencode.load_settings()["plan"] != "go":
+            opencode.check_key(router._key("OPENCODE_API_KEY"), "go")
+    except opencode.OpenCodeError as e:
+        raise _opencode_http_error(e)
+
+    for model_id in filter(None, (data.text_model, data.vision_model)):
+        if model_id not in models:
+            raise HTTPException(status_code=400, detail=f"{model_id} is not available on this plan")
+    if data.vision_model and not models[data.vision_model]["vision"]:
+        raise HTTPException(status_code=400, detail=f"{data.vision_model} can't read images")
+
+    router.set_opencode_models(plan, data.text_model, data.vision_model)
+    logger.info(f"🔀 OpenCode set to {plan}: text={data.text_model}, vision={data.vision_model}")
+    return {"success": True, "message": "OpenCode models updated"}
 
 @app.get("/settings/instagram")
 async def get_instagram_credentials(token: str = Depends(verify_token)):

@@ -16,6 +16,7 @@ import { useNavigation } from '@react-navigation/native';
 import { NativeStackNavigationProp } from '@react-navigation/native-stack';
 import apiService from '../services/api';
 import CustomToast from '../components/CustomToast';
+import OpenCodeSettings from '../components/OpenCodeSettings';
 import { RootStackParamList } from '../../App';
 
 type NavigationProp = NativeStackNavigationProp<RootStackParamList>;
@@ -28,6 +29,8 @@ const AIProviderScreen = () => {
   const [providerKey, setProviderKey] = useState('');
   const [selectedProvider, setSelectedProvider] = useState('gemini');
   const [showDeleteModal, setShowDeleteModal] = useState<string | null>(null);
+  // Bumped when a key is saved, so the OpenCode section reloads for the new key
+  const [keyVersion, setKeyVersion] = useState(0);
   const [toast, setToast] = useState({ visible: false, message: '', type: 'success' as 'success' | 'error' | 'warning' | 'info' });
 
   useEffect(() => {
@@ -55,6 +58,7 @@ const AIProviderScreen = () => {
       await apiService.setAiProviderKey(selectedProvider, providerKey.trim());
       await loadProviders();
       setProviderKey('');
+      setKeyVersion(v => v + 1);
       setToast({ visible: true, message: 'Verified & saved successfully!', type: 'success' });
     } catch (error: any) {
       const errorMsg = error?.response?.data?.detail || 'Failed to save or verify API key';
@@ -85,6 +89,7 @@ const AIProviderScreen = () => {
     groq: 'Groq',
     gemini: 'Google Gemini',
     openrouter: 'OpenRouter',
+    opencode: 'OpenCode',
     ollama: 'Ollama (Local)',
   };
 
@@ -92,6 +97,7 @@ const AIProviderScreen = () => {
     groq: 'hardware-chip-outline',
     gemini: 'sparkles-outline',
     openrouter: 'globe-outline',
+    opencode: 'code-slash-outline',
     ollama: 'desktop-outline',
   };
 
@@ -99,6 +105,7 @@ const AIProviderScreen = () => {
     groq: '#f97316',
     gemini: '#4285f4',
     openrouter: '#8b5cf6',
+    opencode: '#0ea5e9',
     ollama: '#10b981',
   };
 
@@ -162,13 +169,23 @@ const AIProviderScreen = () => {
           )}
         </View>
 
+        {aiProviders?.opencode?.has_key && (
+          <View style={styles.section}>
+            <Text style={styles.sectionTitle}>OpenCode Models</Text>
+            <OpenCodeSettings
+              key={keyVersion}
+              onMessage={(message, type) => setToast({ visible: true, message, type })}
+            />
+          </View>
+        )}
+
         <View style={styles.section}>
           <Text style={styles.sectionTitle}>Add API Key</Text>
           
           <View style={styles.inputGroup}>
             <Text style={styles.inputLabel}>Provider</Text>
             <View style={styles.providerSelector}>
-              {['groq', 'gemini', 'openrouter'].map(p => (
+              {['groq', 'gemini', 'openrouter', 'opencode'].map(p => (
                 <TouchableOpacity
                   key={p}
                   style={[
@@ -221,11 +238,12 @@ const AIProviderScreen = () => {
         </View>
 
         <View style={styles.infoCard}>
-          <Text style={styles.infoTitle}>Get Free API Keys</Text>
+          <Text style={styles.infoTitle}>Get API Keys</Text>
           <Text style={styles.infoText}>
             • Groq: console.groq.com{'\n'}
             • Gemini: aistudio.google.com/apikey{'\n'}
-            • OpenRouter: openrouter.ai/keys
+            • OpenRouter: openrouter.ai/keys{'\n'}
+            • OpenCode (paid): opencode.ai/console
           </Text>
         </View>
       </ScrollView>
@@ -392,10 +410,12 @@ const styles = StyleSheet.create({
   },
   providerSelector: {
     flexDirection: 'row',
+    flexWrap: 'wrap',
     gap: 8,
   },
   providerOption: {
-    flex: 1,
+    flexGrow: 1,
+    flexBasis: '45%',
     paddingVertical: 12,
     borderRadius: 8,
     backgroundColor: colors.backgroundCard,

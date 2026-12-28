@@ -44,6 +44,29 @@ export interface RetryQueueItem {
   attempts: number;
 }
 
+export type OpenCodePlan = 'zen' | 'go';
+
+export interface OpenCodeModel {
+  id: string;
+  name: string;
+  description: string;
+  vision: boolean;
+  input_price: number | null; // US dollars per 1M tokens
+  output_price: number | null;
+  trains_on_data: boolean;
+}
+
+export interface OpenCodeSettings {
+  active_plan: OpenCodePlan;
+  plan: OpenCodePlan;
+  text_model: string | null;
+  vision_model: string | null;
+  text_error: string | null;
+  vision_error: string | null;
+  fetched_at: number; // epoch seconds
+  models: OpenCodeModel[];
+}
+
 export interface DatabaseStats {
   document_count: number;
   storage_mb: number;

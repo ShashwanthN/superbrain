@@ -107,7 +107,7 @@ Everything is stored in a local SQLite database **you own** — no cloud subscri
 | Feature | Description |
 |---|---|
 | **Universal share target** | Works with any app that shares URLs — Instagram, YouTube, Chrome, Reddit, etc. |
-| **Multi-provider AI** | Automatic fallback across Groq, Gemini, OpenRouter, and Ollama |
+| **Multi-provider AI** | Automatic fallback across Groq, Gemini, OpenRouter, and Ollama, plus a model of your choice from OpenCode |
 | **Smart model router** | EMA-ranked, auto-healing, self-optimising — always picks the fastest available model |
 | **Music identification** | Shazam-powered background music detection from Instagram reels |
 | **Audio transcription** | Groq Whisper API (cloud) with local OpenAI Whisper as offline fallback |
@@ -139,6 +139,7 @@ superbrain/
 │   ├── main.py                   # Analysis orchestrator (parallel processing)
 │   ├── core/
 │   │   ├── model_router.py       # Multi-provider AI router with EMA ranking
+│   │   ├── opencode.py           # OpenCode provider: model list, saved choice, requests
 │   │   ├── database.py           # SQLite (WAL mode) — posts, queue, collections
 │   │   ├── link_checker.py       # URL validator (Instagram / YouTube / web)
 │   │   └── category_manager.py   # Category normalisation & deduplication
@@ -207,6 +208,8 @@ Free AI APIs have rate limits, downtime, and variable speed. SuperBrain solves t
 | **Transcription** | Groq Whisper API → Local OpenAI Whisper |
 | **YouTube** | Gemini (native URL understanding) |
 
+If you choose an OpenCode model for text or vision, it is tried first and the chain above is the fallback. OpenCode isn't used for transcription or YouTube.
+
 ### How It Works
 
 - **Performance ranking** — tracks response times with an exponential moving average; faster models get promoted automatically
@@ -221,9 +224,22 @@ Free AI APIs have rate limits, downtime, and variable speed. SuperBrain solves t
 | **Groq** | `GROQ_API_KEY` | Fastest inference — free tier at [console.groq.com](https://console.groq.com) |
 | **Google Gemini** | `GEMINI_API_KEY` | Most generous free tier at [aistudio.google.com](https://aistudio.google.com) |
 | **OpenRouter** | `OPENROUTER_API_KEY` | Free model router at [openrouter.ai](https://openrouter.ai) |
+| **OpenCode** | `OPENCODE_API_KEY` | Paid: Zen credits or a Go subscription at [opencode.ai/console](https://opencode.ai/console) · see [Using OpenCode](#using-opencode) |
 | **Ollama** | *(no key needed)* | Local inference — `start.py` guides setup · recommended model: `qwen3-vl:4b` |
 
 > **Tip:** You don't need all providers — the router falls back automatically. Start with at least **Gemini** (most generous free tier). Ollama serves as the fully offline last resort.
+
+### Using OpenCode
+
+1. Create an API key at [opencode.ai/console](https://opencode.ai/console).
+2. In the app, open **Settings → AI Providers**, select **OpenCode** and save the key.
+3. Under **OpenCode Models**, pick your plan: **Zen** (pay as you go) or **Go** (subscription).
+4. Choose a model for summaries and tags, one for images and video frames, or both.
+
+OpenCode is billed, so nothing is sent to it until you choose a model. The model list refreshes every 6 hours; tap **Refresh** to update it now. If a chosen model fails, the other providers take over and the app shows the error under that model.
+
+- Zen's free models don't appear in the list, because OpenCode only serves them to its own client.
+- OpenCode [describes Go](https://opencode.ai/docs/go) as being for coding agents and monitors its traffic for abuse. SuperBrain isn't a coding agent, so Zen is the safer choice.
 
 ---
 
@@ -338,6 +354,7 @@ Edit `.env` and set at least:
 - `GEMINI_API_KEY` (recommended)
 - `GROQ_API_KEY` (optional)
 - `OPENROUTER_API_KEY` (optional)
+- `OPENCODE_API_KEY` (optional, paid; choose a model in the app afterwards)
 
 Then run:
 
@@ -629,6 +646,8 @@ All endpoints require the `X-API-Key` header with the Access Token.
 | `GET` | `/queue-status` | Current processing and queue state |
 | `GET` | `/queue/retry` | Items scheduled for automatic retry |
 | `POST` | `/queue/retry/flush` | Force-promote retry items to active queue |
+| `GET` | `/settings/opencode` | OpenCode models and current choice (`?plan=zen\|go`, `?refresh=true`) |
+| `PUT` | `/settings/opencode` | Choose the OpenCode plan, text model and vision model |
 | `GET` | `/ping` | Connectivity check |
 | `GET` | `/health` | Health check with system info |
 
@@ -643,7 +662,7 @@ All endpoints require the `X-API-Key` header with the Access Token.
 | **Mobile** | React Native 0.81 · Expo SDK 54 · TypeScript |
 | **Backend** | Python 3 · FastAPI · Uvicorn |
 | **Database** | SQLite with WAL mode |
-| **AI Routing** | Custom multi-provider router (Groq · Gemini · OpenRouter · Ollama) |
+| **AI Routing** | Custom multi-provider router (Groq · Gemini · OpenRouter · OpenCode · Ollama) |
 | **Vision** | OpenCV frame extraction → AI vision models |
 | **Transcription** | Groq Whisper API → OpenAI Whisper (local fallback) |
 | **Music ID** | Shazamio (multi-segment recognition) |

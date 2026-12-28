@@ -6,14 +6,17 @@
 #   Groq        → https://console.groq.com/keys
 #   Gemini      → https://aistudio.google.com/apikey
 #   OpenRouter  → https://openrouter.ai/keys
+# Paid (Zen credits or Go subscription) — choose a model in the app after adding it:
+#   OpenCode    → https://opencode.ai/console
 #
-# You don't need all three — the router falls back automatically.
+# You don't need all of them — the router falls back automatically.
 # Recommended: add at least Gemini (most generous free tier).
 # Local Ollama is always available as the last resort (no key needed).
 
 GROQ_API_KEY=gsk_xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx
 GEMINI_API_KEY=AIzaxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx
 OPENROUTER_API_KEY=sk-or-xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx
+# OPENCODE_API_KEY=oc_sk_xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx
 
 # Instagram account used for downloading posts (instagrapi / Private API).
 # Use a secondary/burner account — not your main personal account.

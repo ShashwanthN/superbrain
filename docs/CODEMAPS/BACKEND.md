@@ -50,6 +50,7 @@
 | `database.py` | MongoDB operations | `core/` |
 | `link_checker.py` | URL validation & type detection | `core/` |
 | `model_router.py` | AI model routing | `core/` |
+| `opencode.py` | OpenCode provider | `core/` |
 | `category_manager.py` | Category management | `core/` |
 
 ### Analyzers

@@ -1,6 +1,6 @@
 import axios, { AxiosError } from 'axios';
 import AsyncStorage from '@react-native-async-storage/async-storage';
-import { Post, ApiResponse, QueueStatus, DatabaseStats, RetryQueueItem, Collection } from '../types';
+import { Post, ApiResponse, QueueStatus, DatabaseStats, RetryQueueItem, Collection, OpenCodePlan, OpenCodeSettings } from '../types';
 import { TaxonomyPayload } from './taxonomySupport';
 
 const ACCESS_TOKEN_LENGTH = 8;
@@ -8,6 +8,7 @@ const ACCESS_TOKEN_LENGTH = 8;
 // Request timeouts
 const DEFAULT_TIMEOUT = 10000; // 10s for reads
 const ANALYSIS_TIMEOUT = 60000; // 60s for analysis (subprocess)
+const OPENCODE_TIMEOUT = 30000; // 30s: the server may fetch the model list first
 const MAX_RETRIES = 2;
 const RETRY_BASE_DELAY = 1000; // 1s, doubles each retry
 
@@ -707,6 +708,33 @@ class ApiService {
       console.error('Error deleting AI provider key:', error);
       throw error;
     }
+  }
+
+  /** Models available on an OpenCode plan (the saved one by default) and the current choice. */
+  async getOpenCodeSettings(plan?: OpenCodePlan, refresh = false): Promise<OpenCodeSettings> {
+    const headers = await this.getHeaders();
+    const baseUrl = await this.getBaseUrl();
+    const response = await axios.get<OpenCodeSettings>(`${baseUrl}/settings/opencode`, {
+      headers,
+      params: { plan, refresh },
+      timeout: OPENCODE_TIMEOUT,
+    });
+    return response.data;
+  }
+
+  /** Choose the OpenCode plan and models. null leaves that task to the other providers. */
+  async setOpenCodeSettings(
+    plan: OpenCodePlan,
+    textModel: string | null,
+    visionModel: string | null
+  ): Promise<void> {
+    const headers = await this.getHeaders();
+    const baseUrl = await this.getBaseUrl();
+    await axios.put(
+      `${baseUrl}/settings/opencode`,
+      { plan, text_model: textModel, vision_model: visionModel },
+      { headers, timeout: OPENCODE_TIMEOUT }
+    );
   }
 
   async getInstagramCredentials(): Promise<any> {
