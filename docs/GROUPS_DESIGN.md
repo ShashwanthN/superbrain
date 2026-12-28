@@ -196,6 +196,7 @@ Every `/analyze` response for a valid link carries two headers:
 |---|---|
 | `X-SuperBrain-Shortcode` | The server's ID for the link. The phone switches to it if its own differs, as with short links |
 | `X-SuperBrain-Save-State` | `complete`, `processing`, `queued`, `retry` or `failed` |
+| `X-SuperBrain-Already-Saved` | `true` if you already had the link (in your library, or still being analysed). Undo deletes your personal copy only when this is `false` |
 
 Any state but `failed` means the server has the link, so the phone can stop holding it. With no header (a tunnel error, for example) the phone keeps the link and tries again.
 

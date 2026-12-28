@@ -130,7 +130,7 @@ app.add_middleware(
     allow_credentials=False if allowed_origins == ["*"] else True,
     allow_methods=["GET", "POST", "PUT", "DELETE", "OPTIONS"],
     allow_headers=["Content-Type", "Authorization", "X-API-Key"],
-    expose_headers=["X-SuperBrain-Shortcode", "X-SuperBrain-Save-State"],
+    expose_headers=["X-SuperBrain-Shortcode", "X-SuperBrain-Save-State", "X-SuperBrain-Already-Saved"],
 )
 
 # Security headers middleware
@@ -595,6 +595,9 @@ async def analyze_instagram(request: AnalyzeRequest, response: Response,
     
     logger.info(f"📥 New request: {shortcode}")
 
+    # Read before the save changes it: an undo must not remove an earlier save
+    already = {"X-SuperBrain-Already-Saved": str(get_db().is_saved(shortcode)).lower()}
+
     # Shielded so a cancelled request can't abandon a claimed slot half-way
     task = asyncio.create_task(
         _analyze_link(request, shortcode, content_type, url_str, start_time)
@@ -604,11 +607,12 @@ async def analyze_instagram(request: AnalyzeRequest, response: Response,
     try:
         result = await asyncio.shield(task)
     except HTTPException as he:
-        he.headers = _save_headers(shortcode, _SAVE_STATE_BY_STATUS.get(he.status_code, "failed"))
+        he.headers = _save_headers(shortcode, _SAVE_STATE_BY_STATUS.get(he.status_code, "failed")) | already
         raise
-    if isinstance(result, JSONResponse):
-        return result  # queued without waiting; carries its own headers
-    response.headers.update(_save_headers(shortcode, "complete"))
+    if isinstance(result, JSONResponse):  # queued without waiting; carries its own headers
+        result.headers.update(already)
+        return result
+    response.headers.update(_save_headers(shortcode, "complete") | already)
     return result
 
 

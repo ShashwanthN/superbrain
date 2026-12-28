@@ -913,6 +913,15 @@ class Database:
                     OR NOT EXISTS (SELECT 1 FROM analyses WHERE shortcode = ?))
             """, (int(force), shortcode, int(force), shortcode))
 
+    def is_saved(self, shortcode):
+        """Whether the owner has this link: in the library, or still being analysed for it."""
+        return self._conn.execute(
+            "SELECT EXISTS (SELECT 1 FROM analyses "
+            "               WHERE shortcode = ? AND in_library = 1 AND is_hidden = 0) "
+            "OR EXISTS (SELECT 1 FROM processing_queue WHERE shortcode = ? AND hub_only = 0)",
+            (shortcode, shortcode)
+        ).fetchone()[0] == 1
+
     def save_to_library(self, shortcode, force=False):
         """A personal save: claim any hub job, and mark an analysis we already have."""
         self.claim_for_owner(shortcode, force)  # first, so a result saved now is marked too

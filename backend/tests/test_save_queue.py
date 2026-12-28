@@ -596,6 +596,41 @@ def test_no_wait_redo_of_a_retry_item(client, db):
     assert db.get_queue_item(CODE)["force"] == 1
 
 
+# ── Whether the owner had the link before (what an undo may delete) ─────────
+
+def already_saved(response):
+    return response.headers["X-SuperBrain-Already-Saved"]
+
+
+def test_a_new_link_was_not_saved_before(client, db):
+    assert already_saved(post(client, wait=False)) == "false"
+    assert already_saved(post(client, wait=False)) == "true"  # still queued
+
+
+@pytest.mark.parametrize("wait", [False, True])
+def test_links_in_every_state_were_saved_before(client, db, wait):
+    db.mark_processing(CODE, URL)
+    assert already_saved(post(client, wait=wait)) == "true"
+
+    save(db, OTHER, OTHER_URL)
+    assert already_saved(post(client, OTHER_URL, wait=wait)) == "true"
+
+
+def test_a_removed_or_hub_only_link_was_not_saved_before(client, db):
+    save(db)
+    db._conn.execute("UPDATE analyses SET is_hidden = 1")
+    assert already_saved(post(client, wait=False)) == "false"
+
+    db._conn.execute("UPDATE analyses SET in_library = 0")
+    assert already_saved(post(client, wait=False)) == "false"
+    assert already_saved(post(client, wait=False)) == "true"
+
+    db._conn.execute("INSERT INTO processing_queue (shortcode, url, status, hub_only) "
+                     "VALUES (?, ?, 'queued', 1)", (OTHER, OTHER_URL))
+    assert already_saved(post(client, OTHER_URL, wait=False)) == "false"
+    assert already_saved(post(client, OTHER_URL, wait=False)) == "true"
+
+
 # ── Deleting while another process analyses ────────────────────────────────
 
 def test_cancelled_analysis_cannot_write(db):
