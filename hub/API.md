@@ -148,9 +148,25 @@ At most 100 members per group and 50 groups per person (409 `group_full`, 409 `t
 | `POST /jobs/claim` `{wait: 0 to 25}` | Server | 200 `{id, url, link_id, attempt, lease_until}`, or 204 after `wait` seconds with no work |
 | `POST /jobs/{id}/renew` | Server | `{lease_until}`; 409 `lease_lost` |
 | `POST /jobs/{id}/result` | Server | Multipart: `result`, JSON `{link_id, title, summary, tags, category, content_type}`, and an optional `thumbnail` file. 204; 409 `lease_lost` |
-| `POST /jobs/{id}/fail` `{reason, retry: bool}` | Server | 204; 409 `lease_lost` |
+| `POST /jobs/{id}/fail` `{reason, retry: bool, retry_after?}` | Server | 204; 409 `lease_lost`. The job isn't handed out again for `retry_after` seconds (0 by default, 86400 at most) |
 
 - A server gets jobs for posts its owner has shared. It sees nothing else.
 - A lease lasts 15 minutes. After 3 attempts, or `retry: false`, the post is `failed`.
 - If the result's `link_id` differs (a short link), the post takes the new one. If the group already has that link, the two posts merge.
 - `analysed_by` is the server's name.
+
+## Your own SuperBrain server
+
+These routes are on the SuperBrain server, not the hub, and take its access token in `X-API-Key`. Paths have no `/v1`. Errors are FastAPI's `{"detail": "text"}`.
+
+| Route | Notes |
+|---|---|
+| `GET /hubs` | `{hubs: [{origin, name, server_id, status: "ok"\|"unreachable"\|"revoked", last_contact\|null}]}`. Never the key |
+| `PUT /hubs` `{origin, name, server_id, key}` | 200, the same object. Replaces the entry for that origin |
+| `DELETE /hubs?origin=...` | 204, always. The server stops taking that hub's jobs |
+| `POST /library` `{url, title, summary, tags, category, content_type, thumbnail_url?}` | 200 `{shortcode, already_saved: bool}`. "Save to my brain": adds the post without running the AI |
+
+- To link: the phone calls `POST /servers` on the hub, then `PUT /hubs` here with the key it got. To unlink: `DELETE /hubs` here, then `DELETE /servers/{id}` on the hub.
+- `origin` is `https://`, or `http://` for a private or local address only.
+- "Group only" needs nothing here: the phone shares to the hub and doesn't call `/analyze`. The job arrives like any other, and its post stays out of the library.
+- `POST /library` never overwrites a post the server already has; it only puts it in the library.
