@@ -1,6 +1,6 @@
 # Groups: design and build plan
 
-**Status:** design agreed on 2026-12-28. Step 1 (fixes) is built but still needs testing on a phone. Steps 2 and 3 are being built; see [GROUPS_PLAN.md](GROUPS_PLAN.md).
+**Status:** design agreed on 2026-12-28. Steps 1 to 3 are built and tested on an Android emulator, but not yet on a real phone. See [GROUPS_PLAN.md](GROUPS_PLAN.md) for how steps 2 and 3 were built.
 
 Groups let people share what they save. A save goes to your own library and, if you pick one, to a group whose members can all see it. People in a group can have their own SuperBrain server, use a friend's, or have none.
 
@@ -160,10 +160,10 @@ Thumbnails are copied to the hub, because members can't rely on reaching the sha
 
 | Step | What | Status |
 |---|---|---|
-| 1 | **Fix first:** token leak, private-address links, lost saves, mismatched web page IDs | Built, needs a phone test; see [section 9](#9-step-1-fixes) |
-| 2 | **Hub:** accounts, profiles, groups and requests | Planned, see [GROUPS_PLAN.md](GROUPS_PLAN.md) |
-| 3 | **Sharing:** Android share sheet, app panel, group feed and "group only" | Planned, see [GROUPS_PLAN.md](GROUPS_PLAN.md) |
-| 4 | **Load sharing:** jobs, helper servers and daily limits | Not started |
+| 1 | **Fix first:** token leak, private-address links, lost saves, mismatched web page IDs | Built, needs a real phone; see [section 9](#9-step-1-fixes) |
+| 2 | **Hub:** accounts, profiles, groups and requests | Built, see [hub/](../hub/README.md) |
+| 3 | **Sharing:** Android share sheet, app panel, group feed and "group only" | Built, needs a real phone; see [below](#still-to-test-on-a-phone) |
+| 4 | **Load sharing:** helper servers and daily limits | Not started. Your own server already analyses what you share |
 | 5 | **Hosting:** separate libraries per person, Server ID and approval | Not started |
 | 6 | **Extras:** more notifications, reporting and the browser extension | Not started |
 
@@ -204,6 +204,10 @@ If the server later gives up on a link, `/analysis-status/{shortcode}` says `not
 
 ### Still to test on a phone
 
+An emulator with Android's newest version passed the sharing, offline and undo checks. Real phones differ most in the first two:
+
+- Share a link from Instagram, YouTube and Chrome, and see how many groups the share sheet shows and how soon.
+- Leave the phone alone for a few hours and check that alerts still arrive. Some phone makers stop background work.
 - Share with the app closed, and with it already open, including a link that contains `%20`.
 - Share in airplane mode, reconnect, then open the app.
 - Share a short link (such as bit.ly) into a collection and check that it shows up there.

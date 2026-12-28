@@ -1,36 +1,21 @@
 # Frontend Codemap
 
-**Last Updated:** 2026-03-31
+**Last Updated:** 2026-12-28
 **Location:** `superbrain-app/`
 
 ## Architecture
 
 ```
-┌─────────────────────────────────────────────────────────────────────────────┐
-│                     React Native App (Expo SDK 54)                          │
-├─────────────────────────────────────────────────────────────────────────────┤
-│                                                                             │
-│  ┌──────────────────────────────────────────────────────────────────────┐   │
-│  │                           Screens (11 screens)                        │   │
-│  ├──────────────────────────────────────────────────────────────────────┤   │
-│  │  HomeScreen              │ LibraryScreen           │ SettingsScreen   │   │
-│  │  CollectionDetailScreen  │ PostDetailScreen       │ InstagramScreen  │   │
-│  │  AIProviderScreen        │ DataImportExportScreen │ FailedAnalysis  │   │
-│  │  ShareHandlerScreen      │ SplashScreen                               │   │
-│  └──────────────────────────────────────────────────────────────────────┘   │
-│                                                                             │
-│  ┌──────────────┐  ┌──────────────┐  ┌──────────────┐  ┌─────────────┐  │
-│  │   Services   │  │    Types     │  │   Theme      │  │ Components  │  │
-│  │              │  │              │  │              │  │             │  │
-│  │ api.ts       │  │ Post         │  │ colors.ts    │  │CustomToast  │  │
-│  │ collections  │  │ ApiResponse  │  │              │  │             │  │
-│  │ notification │  │ QueueStatus  │  │              │  │             │  │
-│  │ postsCache   │  │ Collection   │  │              │  │             │  │
-│  │              │  │ FailedPost   │  │              │  │             │  │
-│  └──────────────┘  └──────────────┘  └──────────────┘  └─────────────┘  │
-│                                                                             │
-└─────────────────────────────────────────────────────────────────────────────┘
+Screens  ──►  Services (TypeScript)  ──►  Your SuperBrain server   (api.ts)
+                 │        │          ──►  Group hubs               (hubApi.ts)
+                 │        └─ localDb.ts: posts and group feeds (SQLite)
+                 ▼
+          nativeOutbox.ts
+                 ▼
+     Outbox (Kotlin, android/)       ──►  Your server and group hubs
 ```
+
+On Android, the Kotlin outbox does all sending of saved links and group shares, and works while the app is closed. The TypeScript side reads, syncs and manages.
 
 ## App Screens
 
@@ -45,7 +30,15 @@
 | **AIProviderScreen** | Configure AI provider API keys | `AIProviderScreen.tsx` |
 | **DataImportExportScreen** | Import/export data | `DataImportExportScreen.tsx` |
 | **FailedAnalysisScreen** | View failed analyses, retry | `FailedAnalysisScreen.tsx` |
-| **ShareHandlerScreen** | Handle shared URLs from other apps | `ShareHandlerScreen.tsx` |
+| **ShareHandlerScreen** | Save panel for shared links: collections, up to 2 groups, undo | `ShareHandlerScreen.tsx` |
+| **RetryQueueScreen** | Failed analyses waiting on the server: analyse again or delete | `RetryQueueScreen.tsx` |
+| **QRScannerScreen** | Scan a server's QR code or a group invite | `QRScannerScreen.tsx` |
+| **AddHubScreen** | Add a group hub and sign in with an email code | `AddHubScreen.tsx` |
+| **HubProfileScreen** | Hub profile, signed-in phones, "Use my server for summaries" | `HubProfileScreen.tsx` |
+| **GroupDetailScreen** | Group feed, members, pin, mute, owner actions | `GroupDetailScreen.tsx` |
+| **AddPeopleScreen** | Find people by handle, make invite links and QR codes | `AddPeopleScreen.tsx` |
+| **GroupRequestsScreen** | Accept, decline or block join requests | `GroupRequestsScreen.tsx` |
+| **InviteJoinScreen** | Join a group from an invite link | `InviteJoinScreen.tsx` |
 | **SplashScreen** | App startup and initialization | `SplashScreen.tsx` |
 
 ## Key Modules
@@ -57,10 +50,36 @@
 | `api.ts` | Main API communication with backend | ApiService - Full REST client (662 lines) |
 | `collections.ts` | Collections management | CRUD operations for saved posts |
 | `notificationService.ts` | Push notifications | Local notification handling |
-| `postsCache.ts` | Local caching | Post cache, plus links resent until the server has them |
+| `postsCache.ts` | Local posts | Post cache on top of `localDb.ts`. On Android the native outbox does the sending; its own queue then only tracks what is being analysed |
+| `localDb.ts` | SQLite on the phone | Posts, group feeds and sync positions. Transactions run one at a time |
+| `nativeOutbox.ts` | Native outbox | Typed interface to the Kotlin module |
+| `outboxBridge.ts` | App and outbox in step | Passes on the server address and token, and handles deliveries and hub sign-outs |
+| `hubs.ts` | Hubs | The hubs you're signed in to. Keys are kept by the native outbox |
+| `hubApi.ts`, `hubTypes.ts` | Hub API client | Separate from `api.ts`, so keys can't go to the wrong place. Contract: `hub/API.md` |
+| `hubAddress.ts` | Address rules | Hub addresses, invite links and deep links |
+| `groupSync.ts` | Group feeds | Fetches changes, one run per hub at a time |
+| `groupLogic.ts` | Group decisions | Pure functions for the panel, feed and undo |
+| `groupPrefs.ts` | Group settings | "Group only by default", pin, mute, last used |
 | `linkId.ts` | Link IDs | Same rules as the server's `link_checker.py` |
 | `saveOutcome.ts` | Save result | Decides from the `/analyze` reply: accepted, failed or resend |
 | `shareLink.ts` | Shared link | Reads the link from the deep link, decoded once |
+
+### Native outbox (`android/app/src/main/java/com/superbrain/mobile/outbox/`)
+
+| File | Purpose |
+|------|---------|
+| `Outbox.kt`, `OutboxDb.kt` | Links waiting to be sent, one task per destination |
+| `SendWorker.kt`, `Delivery.kt` | Sends with WorkManager; decides what each reply means |
+| `ShareTargets.kt`, `OneTap.kt` | Groups in Android's share sheet, and one-tap shares |
+| `Notices.kt`, `UndoReceiver.kt` | Notifications and the Undo button |
+| `AlertsWorker.kt`, `Alerts.kt` | Checks for new posts and requests about every 15 minutes |
+| `Config.kt`, `Secrets.kt` | Server, hubs and settings; secrets encrypted with the Keystore |
+| `Http.kt`, `LinkParser.kt` | Requests that never follow redirects; link IDs |
+| `OutboxModule.kt`, `OutboxApi.kt` | What TypeScript can call |
+
+`ShareActivity.kt`, one folder up, receives shares. Tests: `./gradlew :app:testDebugUnitTest`.
+
+`android/` is edited by hand. Running `expo prebuild` would overwrite it.
 
 ### Types
 
@@ -79,6 +98,9 @@
 | Component | Purpose |
 |-----------|---------|
 | `CustomToast.tsx` | Custom toast notifications |
+| `ConfirmDialog.tsx` | Confirmation dialogs |
+| `HubAvatar.tsx` | Profile and group photos |
+| `QrCode.tsx` | QR codes for invites |
 
 ### Theme
 
@@ -275,43 +297,17 @@ interface Post {
 ## Data Flow
 
 ```
-URL Input (Share/Manual)
-        │
-        ▼
-┌───────────────────┐
-│ ShareHandlerScreen│ (if shared from other app)
-│    or HomeScreen │
-└────────┬──────────┘
-         │
-         ▼
-┌───────────────────┐
-│   ApiService      │
-│  analyzePost()    │
-└────────┬──────────┘
-         │ POST /analyze
-         ▼
-┌───────────────────┐
-│  Backend API      │
-│  (FastAPI)        │
-└────────┬──────────┘
-         │
-    ┌────┴────┐
-    │         │
- Cache Hit  Cache Miss
-    │         │
-    ▼         ▼
-┌─────────┐ ┌──────────┐
-│ Return  │ │ Queue    │
-│ Cached  │ │ Process  │
-└─────────┘ └──────────┘
-         │
-         ▼
-┌───────────────────┐
-│  Display in UI   │
-│  (PostDetailScreen│
-│   or HomeScreen) │
-└───────────────────┘
+Share from another app ─► ShareActivity ─┬─ tapped a group ─► OneTap (no screen)
+                                         └─ otherwise ─► ShareHandlerScreen ─► Save
+                                                                │
+                             Outbox (stored on the phone first) ◄┘
+                                │                    │
+                POST /analyze (wait: false)     Share to each group's hub
+                                ▼                    ▼
+                          Your server ◄── job ──── Hub ──► everyone's group feed
 ```
+
+A link leaves the outbox once its destination confirms it. The phone fetches finished posts with the normal sync, and group feeds with `POST /changes`.
 
 ## Related Areas
 

@@ -126,6 +126,21 @@ Everything is stored in a local SQLite database **you own** — no cloud subscri
 | **Offline-first** | Queues saves locally and syncs automatically when reconnected |
 | **Retry recovery** | Failed analyses can be retried directly from the Library |
 
+### 👥 Groups
+
+Share links with friends through a **hub** that any of you can host. You can use several hubs at once, and nothing changes if you use none.
+
+| Feature | Description |
+|---|---|
+| **Group feeds** | Everyone in a group sees the links shared there, with their AI summaries |
+| **Two ways to share** | Pick up to 2 groups in the save panel, or tap a group in Android's share sheet |
+| **Undo** | Takes the link out of the group. Your own copy goes too, unless you already had it |
+| **Group only** | Shares a link without adding it to your library |
+| **Sends in the background** | Links are sent once you're online, even if the app is closed |
+| **Works without a server** | Links are kept on your phone and can still be shared to groups |
+
+To host a hub, see [hub/DEPLOY.md](hub/DEPLOY.md). For the design, see [docs/GROUPS_DESIGN.md](docs/GROUPS_DESIGN.md).
+
 ---
 
 ## Architecture
@@ -168,6 +183,15 @@ superbrain/
 │   ├── tests/
 │   └── requirements.txt
 │
+├── hub/                          # Group hub, hosted separately (FastAPI + Postgres)
+│   ├── API.md                    # The API between hub, app and servers
+│   ├── DEPLOY.md                 # Hosting guide (Docker Compose + Caddy)
+│   ├── app/
+│   ├── migrations/
+│   └── tests/
+│
+├── shared/link_ids.json          # Example links that all parts must give the same ID
+│
 └── superbrain-app/               # React Native (Expo SDK 54)
     ├── App.tsx                   # Navigation + notification handlers
     ├── src/
@@ -177,22 +201,30 @@ superbrain/
     │   │   ├── PostDetailScreen.tsx    # Full post view (edit, re-analyse, delete)
     │   │   ├── CollectionDetailScreen.tsx
     │   │   ├── SettingsScreen.tsx      # Server URL + token configuration
-    │   │   ├── ShareHandlerScreen.tsx  # Receives shared URLs from other apps
+    │   │   ├── ShareHandlerScreen.tsx  # Save panel: collections, groups, undo
+    │   │   ├── GroupDetailScreen.tsx   # Group feed, members and settings
+    │   │   ├── HubProfileScreen.tsx    # Hub account, and "Use my server for summaries"
     │   │   ├── FailedAnalysisScreen.tsx
     │   │   └── SplashScreen.tsx
     │   ├── services/
     │   │   ├── api.ts                  # Axios client
-    │   │   ├── postsCache.ts           # AsyncStorage cache + links and edits waiting to be sent
+    │   │   ├── postsCache.ts           # Local posts + links and edits waiting to be sent
     │   │   ├── linkId.ts               # Link IDs, same rules as link_checker.py
     │   │   ├── saveOutcome.ts          # Decides if the server has a link or it must be resent
     │   │   ├── shareLink.ts            # Reads the shared link from the deep link
+    │   │   ├── localDb.ts              # SQLite on the phone: posts and group feeds
+    │   │   ├── nativeOutbox.ts         # Interface to the native Android outbox
+    │   │   ├── outboxBridge.ts         # Keeps the app and the outbox in step
+    │   │   ├── hubs.ts, hubApi.ts      # Hubs you're signed in to, and their API
+    │   │   ├── groupSync.ts            # Fetches group feeds
     │   │   ├── collections.ts          # Collection CRUD + offline sync
     │   │   └── notificationService.ts  # Watch Later scheduling + channels
     │   ├── components/
     │   │   └── CustomToast.tsx
     │   ├── types/index.ts
     │   └── theme/colors.ts
-    └── android/                  # Native Android project (Gradle)
+    └── android/                  # Native Android project (Gradle), edited by hand
+        └── …/mobile/outbox/      # Kotlin: background sending, share sheet, alerts
 
   └── superbrain-cli/               # npm wrapper for one-line backend install
     ├── bin/superbrain.js         # Cross-platform launcher (downloads/runs backend)
@@ -560,6 +592,8 @@ cd android
 # Output: android/app/build/outputs/apk/release/app-release.apk
 ```
 
+Don't run `expo prebuild`: it would overwrite the native code in `android/`. Run the native tests with `./gradlew :app:testDebugUnitTest`.
+
 ---
 
 ## Release Process
@@ -628,6 +662,15 @@ Each reminder includes a **Mark as Watched** action button — tap it to remove 
 ### Other Collections
 
 Saving to any non-Watch Later collection fires an instant **"Saved to SuperBrain"** notification confirming the save.
+
+### Groups
+
+| Notification | When |
+|---|---|
+| **Saved to a group** | After a one-tap share, with an **Undo** button |
+| **New posts and requests** | The phone checks about every 15 minutes, or less often if Android delays it |
+
+Each group can be muted on its page. Alerts don't use Firebase.
 
 ---
 

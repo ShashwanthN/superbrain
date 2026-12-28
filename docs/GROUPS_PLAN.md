@@ -1,6 +1,6 @@
 # Groups: build plan for steps 2 and 3
 
-**Status:** being built since 2026-12-28 on the `feat/groups` branch.
+**Status (2026-12-28):** stages A to E are built on the `feat/groups` branch and tested together on an Android emulator. Still to do: the [checks on real phones](GROUPS_DESIGN.md#still-to-test-on-a-phone), including the share sheet trial from stage 0, and hosting a hub for real.
 
 [GROUPS_DESIGN.md](GROUPS_DESIGN.md) says what Groups does. This says how to build steps 2 (hub) and 3 (sharing), which together make Groups usable. Steps 4 to 6 are outlined at the end.
 

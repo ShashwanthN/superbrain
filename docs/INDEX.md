@@ -23,8 +23,8 @@ Welcome to the SuperBrain documentation! This folder contains all detailed guide
 - **[Technical Reference](TECHNICAL_REFERENCE.md)** - Implementation details
 - **[Architecture Diagrams](ARCHITECTURE_DIAGRAMS.md)** - System architecture
 - **[Codebase Audit](CODEBASE_AUDIT.md)** - Complete code analysis
-- **[Groups Design](GROUPS_DESIGN.md)** - What Groups does and how its parts fit (not built yet)
-- **[Groups Plan](GROUPS_PLAN.md)** - How steps 2 and 3 of Groups will be built
+- **[Groups Design](GROUPS_DESIGN.md)** - What Groups does and how its parts fit (steps 1 to 3 are built)
+- **[Groups Plan](GROUPS_PLAN.md)** - How steps 2 and 3 of Groups were built, and what is left
 
 ### For DevOps/Deployment
 - **[Deployment Guide](DEPLOYMENT.md)** - Production deployment

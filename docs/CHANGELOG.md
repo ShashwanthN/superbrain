@@ -13,15 +13,23 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **Mobile Retry Queue Screen**: A dedicated screen in Settings to see failed analyses, allowing you to directly delete stuck processing items using a new 'DELETE /queue/{shortcode}' endpoint.
 - **Groups (hub)**: A new service in `hub/` that anyone can host. It holds accounts, groups, invites and shared links, and hands links to members' servers to analyse. See `hub/DEPLOY.md`.
 - **Groups (server)**: Link your server to a group hub and it analyses the links you share there. Those posts stay out of your library unless you save them. Edited text is never sent, only the AI's original.
+- **Groups (app)**: Sign in to one or more hubs, create or join groups, and share links to up to 2 groups per save. Group feeds, invites, requests and "Save to my brain" are in the Library.
+- **One-Tap Sharing**: Groups appear in Android's share sheet. A tap saves the link without opening the app, and the notification has an Undo button.
+- **Group Alerts**: Notifications for new group posts and requests, checked about every 15 minutes. Groups can be muted.
+- **Undo a Save**: The save panel can take back what it just saved. A link you already had stays in your library.
+- **Already-Saved Header**: `/analyze` says whether you already had the link (`X-SuperBrain-Already-Saved`).
 - **Analyze Without Waiting**: `/analyze` accepts `"wait": false` to queue a link and answer at once.
 
 ### Security
+- **Stored Keys (app)**: The hub keys and the background sender's copy of the access token are encrypted with Android's Keystore.
 - **Access Token Leak**: `/connect-info` no longer returns the access token in any environment.
 - **Private Address Links**: Links, redirects and thumbnails that lead to private or local network addresses are refused. Page downloads ignore proxy environment variables.
 
 ### Fixed & Changed
 - **Lost Saves (server)**: Links sent while the server is busy stay queued, scheduled retries are kept, and failed queue items are tried up to 3 times.
 - **Lost Saves (app)**: Shared links are stored first and resent until the server confirms it has them. Links the server gave up on now show as failed instead of analyzing forever.
+- **Background Sending (app)**: Links are sent by native Android code, so they arrive even if the app is closed or was offline.
+- **Share Panel**: It always opens the link that was just shared. Before, it could show and save the previous one.
 - **Web Page IDs**: The app and server now give web pages the same ID, so they show up in collections. Existing collections are repaired after a sync.
 - **Re-analysis**: A failed re-analysis no longer loses the post. The old version stays until the new one is saved.
 - **Several Server Processes**: Only one process runs the queue, and another takes over if it dies. Processes no longer take over each other's analyses.
