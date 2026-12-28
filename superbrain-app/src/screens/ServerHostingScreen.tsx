@@ -8,7 +8,6 @@ import {
   TouchableOpacity,
   ActivityIndicator,
   KeyboardAvoidingView,
-  Platform,
   StatusBar,
   RefreshControl,
 } from 'react-native';
@@ -139,7 +138,7 @@ const ServerHostingScreen = ({ navigation }: Props) => {
   return (
     <KeyboardAvoidingView
       style={styles.container}
-      behavior={Platform.OS === 'ios' ? 'padding' : 'height'}
+      behavior="padding"
     >
       <StatusBar barStyle="light-content" backgroundColor={colors.background} />
       <ScrollView

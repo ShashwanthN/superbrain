@@ -12,7 +12,6 @@ import {
   Switch,
   TextInput,
   KeyboardAvoidingView,
-  Platform,
 } from 'react-native';
 import { Ionicons } from '@expo/vector-icons';
 import * as Linking from 'expo-linking';
@@ -895,7 +894,7 @@ const ShareHandlerScreen = ({ route, navigation }: Props) => {
       >
         <KeyboardAvoidingView
           style={styles.modalOverlay}
-          behavior={Platform.OS === 'ios' ? 'padding' : 'height'}
+          behavior="padding"
         >
           <View style={styles.modalSheet}>
             <View style={styles.modalHeader}>

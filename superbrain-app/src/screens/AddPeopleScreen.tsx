@@ -184,6 +184,8 @@ const AddPeopleScreen = ({ navigation, route }: Props) => {
         toPersonId: contact.person.id,
       });
       setAskedIds(prev => new Set(prev).add(contact.person.id));
+      const fresh = await localDb.getGroup(groupId);
+      if (fresh) setGroup(fresh);
       Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success);
       showToast(`Invited ${contact.person.name}.`, 'success');
     } catch (err) {

@@ -8,7 +8,6 @@ import {
   TouchableOpacity,
   ActivityIndicator,
   KeyboardAvoidingView,
-  Platform,
   StatusBar,
   Share,
   Clipboard,
@@ -324,7 +323,7 @@ const ProfileScreen = ({ navigation, route }: Props) => {
   return (
     <KeyboardAvoidingView
       style={styles.container}
-      behavior={Platform.OS === 'ios' ? 'padding' : 'height'}
+      behavior="padding"
     >
       <StatusBar barStyle="light-content" backgroundColor={colors.background} />
       <ScrollView

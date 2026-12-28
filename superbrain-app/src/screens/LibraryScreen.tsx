@@ -10,7 +10,6 @@ import {
   StatusBar,
   Modal,
   KeyboardAvoidingView,
-  Platform,
   InteractionManager,
   Keyboard,
   Dimensions,
@@ -923,7 +922,7 @@ const LibraryScreen = () => {
       >
         <KeyboardAvoidingView
           style={styles.groupModalOverlay}
-          behavior={Platform.OS === 'ios' ? 'padding' : 'height'}
+          behavior="padding"
         >
           <View style={styles.groupModalContent}>
             <View style={styles.modalHeader}>
@@ -955,14 +954,14 @@ const LibraryScreen = () => {
 
             {hasOwnServer && !serverHasPublicAddress && (
               <TouchableOpacity
-                style={styles.groupsEmptyCard}
+                style={styles.groupModalNotice}
                 onPress={() => {
                   setShowCreateGroupModal(false);
                   navigation.navigate('ServerHosting');
                 }}
                 accessibilityRole="button"
               >
-                <Text style={styles.groupsEmptyText}>
+                <Text style={styles.groupModalNoticeText}>
                   Your server has no public address yet, so friends outside your home network can’t join yet. Tap to open Server hosting settings.
                 </Text>
               </TouchableOpacity>
@@ -1637,6 +1636,17 @@ const styles = StyleSheet.create({
     padding: 20,
     borderWidth: 1,
     borderColor: colors.border,
+  },
+  groupModalNotice: {
+    backgroundColor: colors.background,
+    borderRadius: 12,
+    padding: 14,
+    marginBottom: 20,
+  },
+  groupModalNoticeText: {
+    fontSize: 13,
+    color: colors.textMuted,
+    lineHeight: 19,
   },
   groupCreateError: {
     color: '#fca5a5',

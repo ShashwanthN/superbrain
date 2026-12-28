@@ -10,7 +10,6 @@ import {
   Modal,
   TextInput,
   KeyboardAvoidingView,
-  Platform,
   StatusBar,
   Image,
   Linking,
@@ -1013,7 +1012,7 @@ const GroupDetailScreen = ({ navigation, route }: Props) => {
       >
         <KeyboardAvoidingView
           style={styles.modalOverlay}
-          behavior={Platform.OS === 'ios' ? 'padding' : 'height'}
+          behavior="padding"
         >
           <View style={styles.modalContent}>
             <View style={styles.modalHeader}>

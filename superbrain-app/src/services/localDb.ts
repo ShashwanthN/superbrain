@@ -434,6 +434,20 @@ async function setGroupLastWorkingHost(groupId: string, hostId: string): Promise
   );
 }
 
+/** Change a group's open invites right away; the next sync brings the hosts' list. */
+async function changeGroupInvites(
+  groupId: string,
+  change: (invites: GroupInvite[]) => GroupInvite[],
+): Promise<void> {
+  const group = await getGroup(groupId);
+  if (!group) return;
+  const db = await getDb();
+  await db.runAsync('UPDATE groups SET invites_json = ? WHERE group_id = ?', [
+    JSON.stringify(change(group.invites)),
+    groupId,
+  ]);
+}
+
 async function markGroupsUnreachable(groupIds: string[], unreachable: boolean): Promise<void> {
   if (groupIds.length === 0) return;
   const db = await getDb();
@@ -913,6 +927,7 @@ const localDb = {
   getGroup,
   upsertGroup,
   setGroupLastWorkingHost,
+  changeGroupInvites,
   markGroupsUnreachable,
   deleteGroup,
   getGroupOuts,

@@ -28,6 +28,7 @@ import {
   GroupApiError,
   GroupAsk,
   GroupHost,
+  GroupInvite,
   HostRef,
   LocalGroupRecord,
   LocalProfile,
@@ -747,6 +748,7 @@ class GroupsService {
     const hosts = await this.getOrderedHosts(group);
     const { hostId } = await groupApi.sendRecords(hosts, [rec]);
     await localDb.setGroupLastWorkingHost(group.id, hostId);
+    await this.rememberInvite(group.id, { key, to: null, expires });
 
     const { link } = buildInviteLink({
       groupId: group.id,
@@ -762,8 +764,16 @@ class GroupsService {
     const hosts = await this.getOrderedHosts(group);
     const { hostId } = await groupApi.sendRecords(hosts, [rec]);
     await localDb.setGroupLastWorkingHost(group.id, hostId);
-    const nextInvites = group.invites.filter(i => i.key !== inviteKey);
-    await localDb.upsertGroup({ ...group, invites: nextInvites });
+    await localDb.changeGroupInvites(group.id, list => list.filter(i => i.key !== inviteKey));
+  }
+
+  private async rememberInvite(groupId: string, invite: Omit<GroupInvite, 'by'>): Promise<void> {
+    const me = await this.getIdentity();
+    if (!me) return;
+    await localDb.changeGroupInvites(groupId, list => [
+      ...list.filter(i => i.key !== invite.key),
+      { ...invite, by: me.id },
+    ]);
   }
 
   /**
@@ -793,6 +803,7 @@ class GroupsService {
     });
     const targetHosts = await this.getOrderedHosts(params.targetGroup);
     await groupApi.sendRecords(targetHosts, [inviteRec]);
+    await this.rememberInvite(params.targetGroup.id, { key, to: params.toPersonId, expires });
 
     const askRec = await groupApi.signAsk(params.commonGroup.id, {
       to: params.toPersonId,
