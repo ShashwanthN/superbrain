@@ -91,7 +91,9 @@ android {
 
     namespace 'com.superbrain.mobile'
     defaultConfig {
-        applicationId 'com.superbrain.mobile'
+        // -PappId=... -PappName=... builds a copy that installs next to the released app
+        applicationId findProperty('appId') ?: 'com.superbrain.mobile'
+        manifestPlaceholders = [appName: findProperty('appName') ?: '@string/app_name']
         minSdkVersion rootProject.ext.minSdkVersion
         targetSdkVersion rootProject.ext.targetSdkVersion
         versionCode 2
