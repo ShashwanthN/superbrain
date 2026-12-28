@@ -105,7 +105,7 @@ For each member and server, the latest `host` record; it is a host if `on`. Its 
 
 - The hosts work out a share's `link_id` and content type with `validate_link`'s rules, without opening the link. A share whose link isn't allowed is refused.
 - A share is **live** if it counts, no counting `undo` names it (whatever the times), and no `forget` of its author is as late or later.
-- One **post** per `link_id` with a live share. Its URL is the canonical one for Instagram and YouTube, otherwise that of its first live share (lowest `t`, then ID). Short links keep their short address.
+- One **post** per `link_id` with a live share. Its URL is the canonical one for Instagram and YouTube, otherwise that of its first live share (lowest `t`, then ID). Short links keep their short address, and so do Instagram's `instagram.com/share/<code>` links, whose code isn't the post's ID.
 - **Summary:** the counting ones, best first: from a server whose person has a live share of the link, then lowest `t`, then lowest ID.
 - **Title:** the summary's, otherwise the first live share's that has one.
 - **Status:** `ready` with a summary. Otherwise `failed` if there is a counting `failed` record later than every counting `retry`, else `waiting`.

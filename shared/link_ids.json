@@ -504,6 +504,30 @@
    "content_type": "youtube",
    "link_id": "YT_dQw4w9WgXcQ",
    "url": "https://www.youtube.com/watch?v=dQw4w9WgXcQ"
+  },
+  {
+   "input": "https://www.instagram.com/share/DkEXAMPLE",
+   "valid": true,
+   "content_type": "webpage",
+   "link_id": "WP_5db3d7647d97e080",
+   "url": "https://www.instagram.com/share/DkEXAMPLE",
+   "opens": true
+  },
+  {
+   "input": "https://www.instagram.com/share/reel/BAexample_1",
+   "valid": true,
+   "content_type": "webpage",
+   "link_id": "WP_76d2527b91edf427",
+   "url": "https://www.instagram.com/share/reel/BAexample_1",
+   "opens": true
+  },
+  {
+   "input": "https://instagram.com/share/p/BAexample-2/?igsh=abc",
+   "valid": true,
+   "content_type": "webpage",
+   "link_id": "WP_12221c331f5ee9c8",
+   "url": "https://instagram.com/share/p/BAexample-2/?igsh=abc",
+   "opens": true
   }
  ]
 }

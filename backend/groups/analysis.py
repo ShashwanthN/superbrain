@@ -106,6 +106,9 @@ class Analyser:
         if result["valid"]:
             self.db.update_group_job(job["gid"], job["link_id"],
                                      shortcode=result["shortcode"], url=result["url"])
+        elif result.get("retry"):
+            self._skip(job["gid"], job["link_id"], MIN_WAIT_RETRY)
+            self.db.remove_group_job(job["gid"], job["link_id"])
         else:
             self.db.update_group_job(job["gid"], job["link_id"], fail_reason="This link can't be analysed")
 

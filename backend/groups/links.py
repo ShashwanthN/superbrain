@@ -1,7 +1,8 @@
 """Link IDs: the rules of `validate_link` in core/link_checker.py, without a network.
 
 A host only reads the text of a shared link. It never opens one and never looks its
-host up, so short links keep the ID of the short address. shared/link_ids.json holds
+host up, so short links, Instagram's share links among them, keep the ID of the short
+address. shared/link_ids.json holds
 the examples this is tested against.
 """
 
@@ -32,6 +33,9 @@ SHORT_HOSTS = frozenset(
         "short.gy", "rb.gy", "shorturl.at", "is.gd", "v.gd", "cutt.ly",
     }
 )
+
+# As in link_checker.py: the code isn't the post's ID, only Instagram knows which post it is
+_INSTAGRAM_SHARE = re.compile(r"/share/(?:(?:p|reel|reels|tv)/)?[A-Za-z0-9_-]+/?")
 
 _LOCAL_NAMES = ("localhost", "local", "internal", "home.arpa")
 _PRIVATE_IPV4 = tuple(
@@ -78,8 +82,13 @@ def kind(link_id: str) -> str | None:
 
 def is_short(url: str) -> bool:
     """Whether a server opens this link to find the one behind it."""
-    host = urlparse(url).netloc.lower()
-    return any(host == short or host.endswith("." + short) for short in SHORT_HOSTS)
+    parsed = urlparse(url)
+    host = parsed.netloc.lower()
+    return _is_instagram_share(parsed) or any(host == short or host.endswith("." + short) for short in SHORT_HOSTS)
+
+
+def _is_instagram_share(parsed) -> bool:
+    return parsed.netloc in _INSTAGRAM_HOSTS and bool(_INSTAGRAM_SHARE.fullmatch(parsed.path))
 
 
 def canonical_url(link_id: str) -> str | None:
@@ -114,7 +123,7 @@ def parse(text: str) -> Link:
     except ValueError:  # urlparse rejects some addresses outright
         raise _refused() from None
 
-    if parsed.netloc in _INSTAGRAM_HOSTS:
+    if parsed.netloc in _INSTAGRAM_HOSTS and not _is_instagram_share(parsed):
         match = re.search(r"/(?:p|reel|reels|tv)/([A-Za-z0-9_-]+)", parsed.path)
         if not match or kind(match[1]) != "instagram":
             raise _refused("That isn't an Instagram post or reel")

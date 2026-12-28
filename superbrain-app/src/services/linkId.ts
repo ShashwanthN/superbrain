@@ -4,8 +4,8 @@
  *
  * Pure TypeScript: no React Native imports.
  *
- * Short links (bit.ly etc.) can only be resolved by the server, so their ID here
- * may differ from the server's.
+ * Short links (bit.ly etc., and Instagram's share links) have to be opened to know
+ * what they lead to, so their ID here may differ from the server's.
  */
 
 export type ContentType = 'instagram' | 'youtube' | 'webpage';
@@ -27,6 +27,8 @@ const SPACE_RE = new RegExp(`[${PY_SPACE}]`);
 const URL_IN_TEXT_RE = new RegExp(`https?://[^${PY_SPACE}"<>]+`, 'i');
 
 const INSTAGRAM_DOMAINS = ['instagram.com', 'www.instagram.com', 'instagr.am', 'www.instagr.am'];
+// The code isn't the post's ID: Instagram redirects to the post
+const INSTAGRAM_SHARE_RE = /^\/share\/(?:(?:p|reel|reels|tv)\/)?[A-Za-z0-9_-]+\/?$/;
 const YOUTUBE_DOMAINS = [
   'youtube.com',
   'www.youtube.com',
@@ -102,6 +104,12 @@ function youtubeId(netloc: string, path: string, query: string): string | null {
   return path.match(/^\/(?:shorts|embed|v|live|e)\/([A-Za-z0-9_-]{11})/)?.[1] ?? null;
 }
 
+/** Whether a URL is an "instagram.com/share/…" link. */
+export function isInstagramShare(url: string): boolean {
+  const { netloc, path } = splitUrl(url);
+  return INSTAGRAM_DOMAINS.includes(netloc) && INSTAGRAM_SHARE_RE.test(path);
+}
+
 export function parseLink(text: string): ParsedLink {
   let url = (text || '').replace(STRIP_RE, '');
 
@@ -123,7 +131,7 @@ export function parseLink(text: string): ParsedLink {
   // urlparse rejects an unmatched IPv6 bracket
   if (netloc.includes('[') !== netloc.includes(']')) return invalid('webpage');
 
-  if (INSTAGRAM_DOMAINS.includes(netloc)) {
+  if (INSTAGRAM_DOMAINS.includes(netloc) && !INSTAGRAM_SHARE_RE.test(path)) {
     const match = path.match(/\/(?:p|reel|reels|tv)\/([A-Za-z0-9_-]+)/);
     if (!match) return invalid('instagram');
     return { url, contentType: 'instagram', shortcode: match[1], videoId: null };

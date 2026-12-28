@@ -30,6 +30,13 @@ def test_validate_link_matches_shared_cases(case, monkeypatch):
 
     monkeypatch.setattr(socket, "getaddrinfo", fail_dns)
 
+    if case.get("opens"):  # the ID is the phone's; the server opens the link
+        post = "https://www.instagram.com/reel/DUQD-t2DC1D/"
+        monkeypatch.setattr(link_checker, "_open_instagram_share", {case["url"]: post}.get)
+        res = link_checker.validate_link(case["input"])
+        assert (res["shortcode"], res["url"]) == ("DUQD-t2DC1D", post)
+        return
+
     res = link_checker.validate_link(case["input"])
 
     assert res["valid"] is case["valid"]

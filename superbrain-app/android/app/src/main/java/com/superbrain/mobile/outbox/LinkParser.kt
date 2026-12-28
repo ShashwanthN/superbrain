@@ -20,6 +20,8 @@ object LinkParser {
     private val NETLOC = Regex("^[^/?#]*")
 
     private val INSTAGRAM = setOf("instagram.com", "www.instagram.com", "instagr.am", "www.instagr.am")
+    // The code isn't the post's ID: Instagram redirects to the post. The server opens these
+    private val INSTAGRAM_SHARE = Regex("/share/(?:(?:p|reel|reels|tv)/)?[A-Za-z0-9_-]+/?")
     private val YOUTUBE = setOf(
         "youtube.com", "www.youtube.com", "m.youtube.com", "youtu.be", "www.youtu.be",
         "youtube-nocookie.com", "www.youtube-nocookie.com",
@@ -98,7 +100,7 @@ object LinkParser {
         // urlparse rejects an unmatched IPv6 bracket
         if (netloc.contains('[') != netloc.contains(']')) return invalid("webpage")
 
-        if (netloc in INSTAGRAM) {
+        if (netloc in INSTAGRAM && !INSTAGRAM_SHARE.matches(path)) {
             val match = Regex("/(?:p|reel|reels|tv)/([A-Za-z0-9_-]+)").find(path) ?: return invalid("instagram")
             return ParsedLink(url, "instagram", match.groupValues[1])
         }

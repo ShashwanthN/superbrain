@@ -25,8 +25,7 @@ import groupsService from '../services/groups';
 import groupPrefsService from '../services/groupPrefs';
 import outboxBridge from '../services/outboxBridge';
 import * as nativeOutbox from '../services/nativeOutbox';
-import { parseLink } from '../services/linkId';
-import { latestSharedText } from '../services/shareLink';
+import { latestSharedText, readLink } from '../services/shareLink';
 import { collectionsService } from '../services/collections';
 import {
   sendImmediateWatchLaterNotification,
@@ -69,6 +68,7 @@ type SavedConfirmation = {
 const ShareHandlerScreen = ({ route, navigation }: Props) => {
   const [url, setUrl] = useState<string | null>(null);
   const [shareId, setShareId] = useState(0); // reprocess even if the same URL arrives
+  const reading = useRef(0);
   const [processing, setProcessing] = useState(true);
   const [post, setPost] = useState<Post | null>(null);
   const [error, setError] = useState<string | null>(null);
@@ -218,7 +218,9 @@ const ShareHandlerScreen = ({ route, navigation }: Props) => {
     try {
       setError(null);
 
-      const link = parseLink(url);
+      const current = ++reading.current;
+      const link = await readLink(url);
+      if (current !== reading.current) return; // another share came in meanwhile
       const { shortcode, contentType: urlType } = link;
 
       if (!shortcode) {

@@ -18,7 +18,7 @@ Returns a unified dict with:
 
 import re
 import hashlib
-from urllib.parse import urlparse, parse_qs
+from urllib.parse import urljoin, urlparse, parse_qs
 
 from core.url_guard import BlockedURLError, check_url_host, safe_get
 
@@ -77,6 +77,47 @@ def _resolve_url(url: str) -> str:
 
 
 # ─────────────────────────────────────────────────────────────────────────────
+#  Instagram share links (instagram.com/share/<code>)
+# ─────────────────────────────────────────────────────────────────────────────
+
+_INSTAGRAM_DOMAINS = ("instagram.com", "www.instagram.com", "instagr.am", "www.instagr.am")
+_INSTAGRAM_SHARE = re.compile(r"/share/(?:(?:p|reel|reels|tv)/)?[A-Za-z0-9_-]+/?")
+
+
+class _TryLater(Exception):
+    """Instagram gave no answer about a share link."""
+
+
+def _is_instagram_share(parsed) -> bool:
+    """The code in such a link isn't the post's ID: Instagram redirects to the post."""
+    return parsed.netloc in _INSTAGRAM_DOMAINS and bool(_INSTAGRAM_SHARE.fullmatch(parsed.path))
+
+
+def _open_instagram_share(url: str) -> str | None:
+    """The post's own address, or None if there is no such post. Raises _TryLater."""
+    try:
+        # No browser's User-Agent: browsers get a page here, not the redirect
+        resp = safe_get(url, allow_redirects=False, timeout=10, stream=True)
+        try:
+            status, location = resp.status_code, resp.headers.get("Location")
+        finally:
+            resp.close()
+    except BlockedURLError:
+        raise
+    except Exception as e:
+        raise _TryLater(type(e).__name__) from None
+    if location and 300 <= status < 400:
+        target = urlparse(urljoin(url, location))
+        if (target.netloc in _INSTAGRAM_DOMAINS and not _is_instagram_share(target)
+                and re.search(r"/(?:p|reel|reels|tv)/[A-Za-z0-9_-]+", target.path)):
+            return f"https://www.instagram.com{target.path}"  # without the tracking code
+        raise _TryLater("redirected elsewhere")  # to the login page, when it has had enough of us
+    if status == 429 or status >= 500:
+        raise _TryLater(f"HTTP {status}")
+    return None
+
+
+# ─────────────────────────────────────────────────────────────────────────────
 #  Text → URL extractor
 # ─────────────────────────────────────────────────────────────────────────────
 
@@ -93,9 +134,7 @@ _URL_IN_TEXT_RE = re.compile(
 
 def _validate_instagram(url: str, parsed) -> dict:
     """Returns validate_link result for an Instagram URL, or None if not Instagram."""
-    if parsed.netloc not in (
-        "instagram.com", "www.instagram.com", "instagr.am", "www.instagr.am"
-    ):
+    if parsed.netloc not in _INSTAGRAM_DOMAINS:
         return None
 
     match = re.search(r"/(?:p|reel|reels|tv)/([A-Za-z0-9_-]+)", parsed.path)
@@ -224,6 +263,7 @@ def validate_link(url: str) -> dict:
     Handles:
     - Plain URLs:        https://example.com/article
     - Short URLs:        share.google/xxx, bit.ly/xxx  → resolved to final URL
+    - Instagram shares:  instagram.com/share/xxx       → resolved to the post
     - Title + URL text: "Some Title https://example.com" → URL extracted
 
     Returns:
@@ -234,6 +274,7 @@ def validate_link(url: str) -> dict:
             'video_id'     : str | None,   # YouTube video ID only
             'error'        : str | None,
             'url'          : str,
+            'retry'        : True,         # only when it may work later
         }
     """
     if not url or not isinstance(url, str):
@@ -278,6 +319,22 @@ def validate_link(url: str) -> dict:
                 parsed = urlparse(url)
             except Exception:
                 pass
+
+    if _is_instagram_share(parsed):
+        failed = {
+            "valid": False, "content_type": "instagram",
+            "shortcode": None, "video_id": None,
+            "error": "Instagram has no post for this share link", "url": url,
+        }
+        try:
+            opened = _open_instagram_share(url)
+        except BlockedURLError as e:
+            return {**failed, "error": str(e)}
+        except _TryLater:
+            return {**failed, "error": "Instagram didn't open this share link. Try again later", "retry": True}
+        if opened is None:
+            return failed
+        url, parsed = opened, urlparse(opened)
 
     result = _validate_instagram(url, parsed)
     if result is not None:

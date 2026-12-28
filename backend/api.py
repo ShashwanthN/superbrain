@@ -606,13 +606,18 @@ async def analyze_instagram(request: AnalyzeRequest, response: Response,
     # Detect content type and extract primary key
     try:
         url_str = str(request.url)
-        validation = validate_link(url_str)
+        validation = await asyncio.to_thread(validate_link, url_str)  # may open a short link
+        if validation.get('retry'):
+            # The phone sends it again on a 503, and gives up on a 400
+            raise HTTPException(status_code=503, detail=validation['error'], headers={"Retry-After": "60"})
         if not validation['valid']:
             raise ValueError(validation['error'])
         shortcode    = validation['shortcode']
         content_type = validation['content_type']
         # Use the normalised URL (e.g. canonical YouTube URL)
         url_str = validation['url']
+    except HTTPException:
+        raise
     except Exception as e:
         raise HTTPException(status_code=400, detail=f"Invalid URL: {str(e)}")
     
