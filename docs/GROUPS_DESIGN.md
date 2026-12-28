@@ -1,15 +1,15 @@
-# Groups: design and build plan
+# Groups: design
 
-**Status:** design agreed on 2026-12-28. Steps 1 to 3 are built and tested on an Android emulator, but not yet on a real phone. See [GROUPS_PLAN.md](GROUPS_PLAN.md) for how steps 2 and 3 were built.
+**Status (2026-12-28):** being rebuilt so that the group's own members host it, with no separate hub. The exact rules are in [GROUPS_PROTOCOL.md](GROUPS_PROTOCOL.md), the build order in [GROUPS_PLAN.md](GROUPS_PLAN.md).
 
-Groups let people share what they save. A save goes to your own library and, if you pick one, to a group whose members can all see it. People in a group can have their own SuperBrain server, use a friend's, or have none.
+Groups let people share what they save. A save goes to your own library and, if you pick one, to a group whose members can all see it. People in a group can have their own SuperBrain server or none.
 
 - [1. The parts](#1-the-parts)
 - [2. Sharing](#2-sharing)
 - [3. People and groups](#3-people-and-groups)
-- [4. Servers and sharing the load](#4-servers-and-sharing-the-load)
+- [4. Hosts](#4-hosts)
 - [5. How a save travels](#5-how-a-save-travels)
-- [6. Data](#6-data)
+- [6. What is stored where](#6-what-is-stored-where)
 - [7. Safety rules](#7-safety-rules)
 - [8. Build order](#8-build-order)
 - [9. Step 1: fixes](#9-step-1-fixes)
@@ -19,17 +19,13 @@ Groups let people share what they save. A save goes to your own library and, if 
 
 | Part | Job |
 |---|---|
-| **Phone app** | Sends saves, shows personal posts and group feeds |
-| **Server** (yours, or one you were let into) | Personal library and AI analysis |
-| **Hub** (central, new) | Accounts, public profiles, groups, group posts and the list of links waiting for analysis |
-| **Group** | People from any server, or with no server at all |
+| **Phone app** | Holds who you are, sends saves, shows personal posts and group feeds |
+| **Server** (yours, optional) | Your library and AI analysis. With "Host this group" on, it also hosts groups |
+| **Group** | People, their shared links, and a list of hosts |
 
-All groups live on the hub. The hub only sees what someone shares to a group; personal saves stay on personal servers.
+There is one thing to install, the SuperBrain server, and only for those who want one. "Hub" isn't a separate program: it is whichever of a group's hosts are up.
 
-**Why a hub.** SuperBrain has no users today: each person runs their own server, and one access token controls all of it. Two alternatives were rejected:
-
-- **One shared server with many accounts:** its host could read everyone's saves and would pay for all the AI.
-- **Servers talking to each other:** home servers are often offline, and there would be no way to look people up.
+**Why members host.** An earlier version had a separate hub with its own database, accounts and email setup. Nobody would set that up next to a server, and when it was down, so was every group. With several hosts, one that is down is covered by the others.
 
 ## 2. Sharing
 
@@ -61,115 +57,88 @@ Android picks and orders the suggested row, so [an app can't guarantee that its 
 
 ## 3. People and groups
 
-**Profiles.** A profile has a handle, name and photo. It is private until its owner makes it public. Lookup finds public profiles only.
+**You are a key.** The first time you create or join a group, the app makes a key and asks for a name and, if you like, a photo. There is no email, password or account. A **recovery code** moves you to a new phone. Without it, you need a new invite.
 
-**Requests.** Any member can send a request, and nobody joins until they accept. Requests expire after 14 days. People can also decline, block or report.
+**Joining.** By invite link or QR code. A link lasts 7 days, can be cancelled, and carries the addresses of up to 3 hosts, so it works while any of them is up. You can also ask people you already share a group with; they see it in the app and accept or ignore it. There is no search for strangers.
 
-**Roles.** There are two: owner and member. The owner can remove people and any post. Members can remove their own posts. An owner must hand over the group before leaving.
+**Roles.** There are two: owner and member. The owner can remove people and any post, and change the name and photo. Members can remove their own shares and invite people. An owner must hand over the group before leaving.
 
-**Inside a group.** Each group has a feed, a member list and "Save to my brain", which copies a post to your library without running the AI again. New members see older posts.
+**Blocking** is done on your phone: requests from someone you blocked aren't shown.
 
 | Case | What happens |
 |---|---|
 | Same link shared twice in a group | One post, showing both names |
 | You delete your personal copy | The group copy stays |
 | You edit your personal copy | The group copy doesn't change |
-| You leave or are removed | You lose the feed but keep what you saved |
-| AI analysis fails | The group still gets the link and title |
+| You leave | Your shares stay under your name, unless you choose to delete them too |
+| Someone is removed | They lose the group, and all its invite links stop working. What they shared stays |
+| AI analysis fails | The group still gets the link and title, with "Try again" |
 
-## 4. Servers and sharing the load
+## 4. Hosts
 
-A host can allow two separate things:
+- Whoever creates a group hosts it: **creating a group needs a server**. Any member with a server can switch on "Host this group" too.
+- Every host has a full copy: posts, summaries, members. They copy changes to each other within seconds.
+- The phone knows all hosts and uses any that answers. A share counts as sent once one host has it.
+- A host that was off asks the others what changed before it answers.
+- **At least one host needs an address that works from outside.** Hosts on home Wi-Fi without one still help: they keep a copy and write summaries.
+- If a host's address changes, it tells the others, and phones learn it from any host that is up. If the only host's address changes, people need a new invite link; opening it updates the group they already have.
 
-| | Help a group | Host a person |
-|---|---|---|
-| **What it does** | Analyses links shared in that group | Keeps someone's personal library and analyses their saves |
-| **How it's allowed** | Host switches it on per group and sets a daily limit | Person enters the Server ID, host approves |
-| **Works from home Wi-Fi** | Yes, the server only calls out to the hub | No, it needs a public HTTPS address |
+### Who writes the summary
 
-### Who analyses a group post
+| The link was shared by | Analysed by |
+|---|---|
+| Someone whose server hosts the group | That server, at once |
+| Someone without one | Another host, after 2 minutes. The next one takes over if it doesn't manage |
 
-1. The sharer's own server, or the one hosting them, gets the first 2 minutes.
-2. If it is busy, offline or doesn't exist, the job opens to servers helping that group.
-3. The hub offers it to the server with the most daily allowance left, which spreads the load.
-4. If that server stops partway, another takes over. After 3 failed tries, the post stays as a link and title with a "Try again" button.
+- A host sets how many links a day it analyses for others (30 by default, 0 for none).
+- Each link is analysed once per group. Two hosts do it twice only if they can't reach each other.
+- "Save to my brain" copies the finished summary without running the AI again.
 
-Each link is analysed once per group. Everyone sees the result, marked "Analysed by Ravi's server".
+### Limits of this design
 
-### What each person gets
-
-| Person | Personal saves | Group posts |
-|---|---|---|
-| Has a server | Own server | Own server first, then helpers |
-| Hosted on a friend's server | Friend's server | Friend's server first, then helpers |
-| No server | Kept on the phone as link and title until they join one | Helpers |
-
-### Joining someone's server
-
-1. The host turns on "Allow join requests" (off by default) and shares an ID such as `SB-7K4Q-M2XD`.
-2. The other person enters it and sees only the server's name and its host.
-3. They send a request, and the host approves or declines.
-4. The approval is stored on the host's own server, so the hub can't let anyone in by itself.
-5. The member's phone gets its own key, which the host can revoke. The host's access token is never shared.
-
-The ID is not a password, and the host can replace it at any time. The server's address stays hidden until approval.
-
-Joining a server and joining a group are separate. Being on the same server never shows people each other's saves; sharing only happens through groups.
-
-| | Host | Member |
-|---|---|---|
-| Own saves, collections, search and export | Yes | Yes |
-| See other people's saves in the app | No | No |
-| AI keys, Instagram login, server reset | Yes | No |
-| Approve or remove members, set daily limits | Yes | No |
-
-- **More than one server:** a person can belong to several, but new personal saves go to one active server. Switching doesn't move old saves.
-- **Leaving or removal:** new saves stop at once. The person gets 14 days to export, then their data is deleted. Their group posts stay on the hub.
+- **Removing someone reaches a host when it hears of it.** A host that comes back while all others are off still knows the old list, and lets the person in until it reaches another host.
+- **Hosts can read the group.** So can every member. A host can also hold things back, but can't fake a share, a removal or a member, because everything is signed.
+- **A summary is one host's word.** A dishonest member could write a wrong one. It is shown as "Analysed by Ravi's server", and the link itself can't be changed.
+- **Two owner's phones** used at the same moment, with hosts that can't reach each other, can make two versions of the group's settings. One wins and the other change has to be made again.
 
 ## 5. How a save travels
 
 ```
 Phone --personal save--> Your server (if you have one)
   |
-  +----group share-----> Hub --job--> A server --result--> Hub --> Group
+  +----group share-----> any host of the group <--copies--> the other hosts
+                              |
+                              +--> everyone's phone, at the next look
 ```
 
-- The phone sends group shares straight to the hub, so people without a server can share too.
-- A background task on the phone does the sending, so it survives the app closing or losing signal.
-- Every save has one ID, so retries can't create duplicates.
+- A background task on the phone does the sending, so it survives the app closing or losing signal. If every host is off, the share waits.
+- Every share is signed and has one ID, so retries and copies can't create duplicates, and an undo works even if it arrives first.
 - The group sees the link immediately; the summary fills in later.
 
-## 6. Data
+## 6. What is stored where
 
-- **Hub:** users, groups, members, requests, group posts, analysis jobs, servers, helper settings, blocks and devices. FastAPI, Postgres and image storage. Sign-in is a one-time email code, so there are no passwords to store.
-- **Server:** one shared analysis per link, plus a separate library, collections, sync, search, stats and export for each person. Deleting or re-analysing must not affect another person's copy. Everything already saved becomes the host's, and the current token keeps working for them.
-- **Phone:** personal posts and group posts in separate tables, plus the list of saves waiting to be sent.
-
-Thumbnails are copied to the hub, because members can't rely on reaching the sharer's server.
+- **Host:** the group's records and pictures, in a file of their own next to the library. Stopping hosting deletes them.
+- **Server:** the library. Links analysed only for a group stay out of it.
+- **Phone:** the key (encrypted), personal posts and group posts in separate tables, plus the saves waiting to be sent.
 
 ## 7. Safety rules
 
-- AI keys, Instagram logins and the host's access token never leave the host's server.
-- Other people's links never use the host's Instagram login unless the host allows it. Otherwise members could see posts from private accounts the host follows.
-- Links to private or home network addresses are blocked. Otherwise a shared link could make a helper's server open devices on their home network.
+- AI keys, Instagram logins and the access token never leave the server. Group requests don't use the access token.
+- Other people's links never use the host's Instagram login. Otherwise members could see posts from private accounts the host follows.
+- Links to private or home network addresses are refused. Otherwise a shared link could make a host open devices on its home network.
 - Groups get the link, title, summary, tags, category and thumbnail. Transcripts, raw analysis and collection names never leave the server. Summaries the user edited are left out, since they may hold private notes.
-- Group membership is checked on every hub request. A server's hub key is its own, can be revoked and does nothing beyond its jobs.
-- A hub can ask your linked server for the summary of any link. If that link is already in your library, it answers at once, so whoever runs the hub could check whether you saved a link they can guess, and read the AI's summary. Text you edited is never sent. Link your server only to hubs you trust; the app says so.
-- A member's server decides the summary of a link they shared too. It can't change where the link leads.
-- Someone hosting your library could technically read it, so the join screen says so.
+- To someone outside a group, it doesn't exist.
+- A phone checks that an answer was signed by the right host, so someone who takes over an old address can't pose as it.
 
 ## 8. Build order
 
 | Step | What | Status |
 |---|---|---|
 | 1 | **Fix first:** token leak, private-address links, lost saves, mismatched web page IDs | Built, needs a real phone; see [section 9](#9-step-1-fixes) |
-| 2 | **Hub:** accounts, profiles, groups and requests | Built, see [hub/](../hub/README.md) |
-| 3 | **Sharing:** Android share sheet, app panel, group feed and "group only" | Built, needs a real phone; see [below](#still-to-test-on-a-phone) |
-| 4 | **Load sharing:** helper servers and daily limits | Not started. Your own server already analyses what you share |
-| 5 | **Hosting:** separate libraries per person, Server ID and approval | Not started |
-| 6 | **Extras:** more notifications, reporting and the browser extension | Not started |
-
-Helping comes before hosting because it is simpler and already lets people without a server use groups.
+| 2 | **Sharing in the app:** share sheet, panel, feeds, "group only", offline sending, undo | Built with the hub; being moved to hosts |
+| 3 | **Groups hosted by members:** several hosts, summaries for everyone in the group | Being built, see [GROUPS_PLAN.md](GROUPS_PLAN.md) |
+| 4 | **Hosting a person:** a separate library on a friend's server | Not started |
+| 5 | **Extras:** instant alerts, browser extension | Not started |
 
 **Test early:** try the share sheet on a few real phones, since the suggested row may vary. Google doesn't publish how many groups one app can show there. One copy of Android's source sets it at 3, which fits our limit, but that isn't confirmed for every version.
 
@@ -218,6 +187,5 @@ An emulator with Android's newest version passed the sharing, offline and undo c
 ## 10. Open questions
 
 - **2 groups:** read as 2 per save, not 2 per person.
-- **Who runs the hub**, and where it is hosted. Whoever does will hold other people's accounts and shared posts.
-- **Closing the library check** (see [section 7](#7-safety-rules)): the phone could tell your server which links it shared to which hub, and the server would refuse the rest.
-- **Private groups that exist only on one server** are left out of the first version, because they would need a second copy of the whole groups system.
+- **A fixed address** for people who host from home. The free tunnel the server opens may change its address at every start.
+- **Reporting:** needed only if groups ever become open to strangers.
