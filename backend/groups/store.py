@@ -250,6 +250,28 @@ class Store:
         joins = [r for r in self._records("gid = ? AND kind = 'join'", (gid,)) if r.author in {h.author for h in mine}]
         return [r.wire() for r in joins[-10:] + mine]
 
+    def farewell(self, gid, server) -> list:
+        """
+        For a server that was a host: the records that show it isn't one any more,
+        and nothing about what came after. [] if it never was one.
+        """
+        m = self.membership(gid)
+        persons = m.servers[server][1] if m and server in m.servers else ()
+        if not persons:
+            return []
+        last = 0  # the charter up to which it has to know
+        for person in persons:
+            if person in m.left:
+                last = max([last] + [i for i, c in enumerate(m.chain) if c.t <= m.left[person]])
+            elif person not in m.members:
+                at = len(m.chain) - 1
+                while at and m.chain[at - 1].d["past"].get(person) == m.past.get(person):
+                    at -= 1
+                last = max(last, at)
+        theirs = [r for r in self._records("gid = ? AND kind IN ('host', 'leave')", (gid,))
+                  if r.author in persons and (r.kind == "leave" or r.d["server"] == server)]
+        return [r.wire() for r in m.chain[:last + 1] + theirs]
+
     def newest_for_server(self, gid, server) -> int:
         """The latest time in a host or address record about a server."""
         found = self._records("gid = ? AND kind IN ('host', 'address')", (gid,))

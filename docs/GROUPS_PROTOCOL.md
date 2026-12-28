@@ -211,11 +211,14 @@ Times in these are milliseconds. A cursor is text that only its server understan
 - The same server ID with different addresses in two groups is asked separately, each only about the group that names that address.
 - An `ask` counts only if its sender is a member of a group that server may speak about, and shows the name known there. It is hidden once the person is in that group, ignored it or blocked its sender. Hosts aren't told.
 - `not_here` and groups missing from `in` mean nothing by themselves: ask another host.
+- About one sync in ten asks any host rather than the one that last worked, so a phone doesn't stay with one that is out of date.
 - A group the person left, or was told `out` of, stays away for a day even if a host that is behind still lists it, unless its `version` is higher or the person joins again.
 
 ### For hosts
 
 `POST /g/v1/sync` `{group, after: cursor|null, wait: 0 to 25, working: [link IDs]}` → `{records: [...], cursor, more, working: [link IDs]}`. Signed with a server key that is a host of the group by the records this server has. Everything this server has, in the order it arrived; up to 500 records or 2 MB. With `wait` it answers as soon as there is something new.
+
+A server that was a host and isn't any more (its person was removed or left, or it stopped) gets the records that show this and nothing newer: the charters up to that moment, that person's `leave` and the server's `host` records. A server that knows it isn't a host keeps its copy, but answers `not_here` for the group to its members, and asks another host once a minute whether it is one again.
 
 `POST /g/v1/records` also works for a host, with records of anyone, but only of groups it hosts too.
 
@@ -248,7 +251,7 @@ With its access token in `X-API-Key`, as for its other routes:
 | `GET /host` | `{id, name, address, daily_limit, groups: [{id, name, members, hosts, synced_at}]}` |
 | `PUT /host` `{name?, address?, daily_limit?}` | Same. An empty `address` goes back to the tunnel's. `daily_limit` is 0 to 1000. The server signs an `address` record for each group if the address changed |
 | `POST /host/proof` `{group, person}` | `{server, name, address, proof}`, for a `host` record |
-| `PUT /host/groups/{id}` `{records: [...], peers: [{id, address}]}` | Starts hosting. A new group: `records` has its charter, the owner's profile and `host`. An existing one: the server fetches it from `peers`. Replies when it has the charter, 502 `unreachable` if nobody answered |
+| `PUT /host/groups/{id}` `{records: [...], peers: [{id, address}]}` | Starts hosting. A new group: `records` has its charter, the owner's profile and `host`. An existing one: the server fetches it from `peers`, also if its own copy says it may not host it. Replies when it has the charter, 502 `unreachable` if nobody answered |
 | `DELETE /host/groups/{id}` | Sends what the others don't have yet, then deletes the group here. The phone signs `host` with `on: false` first. 502 `unreachable` if no other host answers; `?force=1` deletes it all the same |
 | `POST /library` | "Save to my brain", as before. `thumbnail_url` may be a blob on a host; if this server has that blob itself, it uses its own copy |
 

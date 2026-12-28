@@ -51,6 +51,14 @@ class Hosting:
                 found[host["id"]] = host["address"]
         return sorted(found.items())
 
+    def serving(self, gid) -> bool:
+        """
+        Whether this server is a host of the group. It may keep a copy after its
+        person was removed or left, but then it doesn't answer for the group.
+        """
+        m = self.store.membership(gid)
+        return bool(m) and any(h["id"] == self.config.id for h in m.hosts)
+
     def ready(self, gid) -> bool:
         """Whether this server may answer for the group."""
         return self.store.caught_up(gid) or not self.others(gid)
@@ -272,9 +280,13 @@ class HostService:
                     self.hosting.push(gid, server, address)
                     pause = TICK
                 else:
-                    more = self.hosting.pull(gid, server, address, wait=WAIT)
-                    # An empty long poll that returns at once must not spin
-                    pause = 0 if more else max(0, TICK - (time.monotonic() - started))
+                    serving = self.hosting.serving(gid)
+                    more = self.hosting.pull(gid, server, address, wait=WAIT if serving else 0)
+                    if not (serving or self.hosting.serving(gid)):
+                        pause = BACKOFF_MAX  # only looking whether we are back in
+                    else:
+                        # An empty long poll that returns at once must not spin
+                        pause = 0 if more else max(0, TICK - (time.monotonic() - started))
                 failures = 0
             except net.Unreachable as e:
                 failures += 1

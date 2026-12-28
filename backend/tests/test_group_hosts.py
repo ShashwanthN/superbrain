@@ -281,6 +281,23 @@ def test_a_host_that_stops_is_left_alone(world):
     assert world.c.owner("GET", "/host")[1]["groups"] == []
 
 
+def test_someone_let_back_in_hosts_again_at_once(world):
+    # Their server still has the copy from when they were removed, and asks for the news
+    group, ravi = world.group, world.ravi
+    base = next(g for g in world.a.changes(world.asha)["groups"] if g["id"] == group.id)["base"]["next"]
+    epoch = group.head.d["epoch"] + 1
+    assert world.a.records(world.asha, group.charter(
+        members=[m for m in base["members"] if m != ravi.id],
+        past={**base["past"], ravi.id: [records.now_ms(), 1]}, epoch=epoch)) == [("new", None)]
+    wait_until(lambda: group.id in world.b.changes(ravi, {group.id: None})["out"])
+    invite = group.invite(to=ravi, epoch=epoch)
+    assert world.a.records(world.asha, group.records[-1]) == [("new", None)]
+    assert world.a.records(ravi, group.join(ravi, invite)) == [("new", None)]
+    world.add_host(world.b, ravi)
+    assert world.b.changes(ravi)["in"] == [group.id]
+    world.agree(world.a, world.b)
+
+
 def test_a_long_poll_sees_what_another_process_wrote(world):
     group, peer = Group(), key()
     world.a.create(group)

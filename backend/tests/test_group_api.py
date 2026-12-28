@@ -18,7 +18,7 @@ from PIL import Image
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
 import api  # noqa: E402
-from groups import images, net, records, routes, store as store_module  # noqa: E402
+from groups import images, net, records, routes, state, store as store_module  # noqa: E402
 from groups.config import Config  # noqa: E402
 from groups.store import Store  # noqa: E402
 from groups.sync import Hosting  # noqa: E402
@@ -432,7 +432,7 @@ def test_a_host_can_bring_records_and_only_of_its_groups(server, group):
     status, data = server.post(peer, "/g/v1/records", {"records": [stop.wire()]})
     assert data["results"][0]["status"] == "new"
     status, data = server.post(peer, "/g/v1/sync", {"group": group.id, "after": None})
-    assert status == 404
+    assert {json.loads(w["p"])["k"] for w in data["records"]} == {"charter", "host"}  # that it stopped, no more
     status, data = server.post(peer, "/g/v1/records", {"records": [group.share(friend, URL).wire()]})
     assert data["results"][0]["status"] == "refused"
 
@@ -767,3 +767,64 @@ def test_large_bodies_in_someone_elses_name(hosting, group, monkeypatch):
         assert answers[2:] == [401] * 3 and guard._large == {}
 
     asyncio.run(asyncio.wait_for(run(), 20))
+
+
+@pytest.mark.parametrize("how", ["removed", "left", "left, then someone else removed"])
+def test_a_former_host_learns_why_and_nothing_newer(server, group, how):
+    ravi, tom, theirs = key(), key(), key()
+    for who in (ravi, tom):
+        invite = group.invite()
+        server.records(group.owner, group.records[-1])
+        server.records(who, group.join(who, invite))
+    server.records(ravi, group.host(ravi, theirs, "https://ravi.example"))
+
+    def sync(who=theirs):
+        status, data = server.post(who, "/g/v1/sync", {"group": group.id, "after": None, "wait": 5})
+        return [records.parse(w) for w in data["records"]] if status == 200 else status
+
+    def members():
+        return view(server, group)["base"]["next"]
+
+    def charter(**changes):
+        record = group.charter(members=members()["members"], past=members()["past"], **changes)
+        assert server.records(group.owner, record) == [("new", None)]
+        return record
+
+    first = group.head
+    if how == "removed":
+        now = members()
+        last = group.charter(members=[p for p in now["members"] if p != ravi.id],
+                             past={ravi.id: [records.now_ms(), 1]}, epoch=2)
+        assert server.records(group.owner, last) == [("new", None)]
+        wanted = {first.id, last.id}
+    else:
+        last = group.add(ravi, "leave", {})
+        assert server.records(ravi, last) == [("new", None)]
+        wanted = {first.id, last.id}
+    if how == "left, then someone else removed":
+        last = group.charter(members=[p for p in members()["members"] if p != tom.id],
+                             past={**members()["past"], tom.id: [records.now_ms(), 1]}, epoch=2)
+        assert server.records(group.owner, last) == [("new", None)]
+        wanted.add(last.id)
+    group.head = last if last.kind == "charter" else first
+    later_on = group.charter(name="Secret plans")
+    assert server.records(group.owner, later_on, group.share(group.owner, URL)) == [("new", None)] * 2
+
+    got = sync()
+    assert {r.id for r in got if r.kind != "host"} == wanted
+    assert later_on.id not in {r.id for r in got}
+    assert sync(key()) == 404 and sync(tom) == 404  # neither ever was a host
+    # With what it had and this, it comes to the same: it isn't one any more
+    before = [r for r in group.records if r.kind in state.CONTROL and r.t < min(
+        r.t for r in got if r.id in wanted - {first.id})]
+    assert theirs.id not in {h["id"] for h in state.membership(group.id, before + got).hosts}
+    assert theirs.id in {h["id"] for h in state.membership(group.id, before).hosts}
+
+
+def test_a_server_that_is_no_host_any_more_sends_people_elsewhere(server, group):
+    ravi = joiner(server, group)
+    server.records(group.owner, group.host(group.owner, key(), "https://other.example"))
+    server.records(group.owner, server.host_record(group, group.owner, on=False))
+    reply = server.changes(ravi, {group.id: None})
+    assert reply["not_here"] == [group.id] and reply["in"] == [] and reply["groups"] == []
+    assert server.records(ravi, group.share(ravi, URL)) == [("refused", "not_here")]

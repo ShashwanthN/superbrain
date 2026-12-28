@@ -241,7 +241,7 @@ def preview(request: Request, key: str = Depends(signer), data: bytes = Depends(
     m = store.membership(gid) if isinstance(gid, str) else None
     now = records.now_ms()
     found = [i for i in m.invites if i.d["key"] == key and i.d["expires"] > now] if m and not m.deleted else []
-    if not found:
+    if not found or not hosting.serving(gid):
         raise GroupError(404, "invite_invalid", "This invite is no longer valid")
     if not hosting.ready(gid):
         raise _catching_up()
@@ -355,8 +355,10 @@ def post_records(request: Request, key: str = Depends(signer), data: bytes = Dep
         store.hit(f"records:{key}", 600, 3600)
         if any(store.hosted(gid) and not hosting.ready(gid) for gid in groups):
             raise _catching_up()
+        serving = {gid for gid in groups if hosting.serving(gid)}
         for position, record in found:
-            results[position] = store.add_from_person(key, record)
+            results[position] = store.add_from_person(key, record) if record.group in serving else {
+                "id": record.id, "status": "refused", "code": "not_here"}
     return {"results": results}
 
 
@@ -419,6 +421,8 @@ def changes(request: Request, key: str = Depends(signer), data: bytes = Depends(
         reason = None if member or not m else _out_reason(store, m, gid, key)
         if (member or (reason and gid in asked)) and not hosting.ready(gid):
             raise _catching_up()
+        if member and not hosting.serving(gid):
+            member = False  # another host knows more
         if member:
             mine[gid] = m
         elif gid in asked:
@@ -484,23 +488,33 @@ async def sync(request: Request, key: str = Depends(signer), data: bytes = Depen
         m = store.membership(gid)
         return bool(m) and any(h["id"] == key for h in m.hosts)
 
+    def left_out():
+        """What a server that was a host gets instead: why it isn't one now."""
+        wires = store.farewell(gid, key)
+        if not wires:
+            raise _not_here()
+        return {"records": wires, "cursor": store.cursor(store.seq_of(after)), "more": False, "working": []}
+
     def begin():
         if not is_host():
-            raise _not_here()
+            return None
         seq = store.seq_of(after)
         store.set_peer(gid, key, taken=seq)
         hosting.heard(gid, key, body.get("working"))
         return seq
 
     def look(seq):
-        if not is_host():
-            raise _not_here()
-        return store.records_after(gid, seq)
+        return store.records_after(gid, seq) if is_host() else None
 
     seq = await asyncio.to_thread(begin)
+    if seq is None:
+        return await asyncio.to_thread(left_out)
     deadline = time.monotonic() + wait
     while True:
-        wires, last, more = await asyncio.to_thread(look, seq)
+        found = await asyncio.to_thread(look, seq)
+        if found is None:
+            return await asyncio.to_thread(left_out)
+        wires, last, more = found
         if wires or time.monotonic() >= deadline:
             break
         await asyncio.sleep(POLL)
@@ -550,9 +564,16 @@ def _host_group(hosting, gid, body):
                 raise Refused("not_a_host")
 
     try:
-        if not new or any(r.kind == "charter" and r.g == "" for r in found):
-            apply()
-        else:
+        done = not new or any(r.kind == "charter" and r.g == "" for r in found)
+        if done:
+            try:
+                apply()
+            except Refused:
+                # Our copy may be from before the person was let back in
+                if new or not ours or not peers:
+                    raise
+                done = False
+        if not done:
             if not ours:
                 raise _invalid("Send this server's host record")
             answered = False

@@ -2,7 +2,8 @@
  * Multi-host group synchronization via POST /g/v1/changes.
  *
  * - Per group, picks ONE host (own server first if it hosts it, then the last
- *   host that worked, then other reachable hosts).
+ *   host that worked, then other reachable hosts). Now and then any of them, so
+ *   that a phone can't get stuck with a host that is out of date.
  * - Sends ONE request per host covering all groups asked there.
  * - Falls back to the next untried host on `not_here`, missing from `in`, or no answer.
  * - Marks a group unreachable only when no reachable host answered for it.
@@ -22,6 +23,8 @@ import {
 import { Group, GroupAsk, GroupPost, HostRef } from './groupTypes';
 
 const MAX_PAGES_PER_HOST = 25;
+/** How often a sync asks any host instead of the last one that worked, which may be out of date */
+const LOOK_AROUND_CHANCE = 0.1;
 
 export interface SyncSummary {
   answeredGroupIds: string[];
@@ -156,7 +159,15 @@ class GroupSyncService {
 
     const ownServer = groupsService.getOwnServerRef();
     const triedByGroup = new Map<string, Set<string>>();
-    const pendingById = new Map(pendingGroups.map(g => [g.id, g]));
+    const lookAround = Math.random() < LOOK_AROUND_CHANCE;
+    const pendingById = new Map(
+      pendingGroups.map(g => [
+        g.id,
+        lookAround
+          ? { ...g, last_working_host_id: null, hosts: [...g.hosts].sort(() => Math.random() - 0.5) }
+          : g,
+      ]),
+    );
     const answeredSet = new Set<string>();
     const unreachableSet = new Set<string>();
     const removedSet = new Set<string>();
