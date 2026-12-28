@@ -217,6 +217,11 @@ export function buildNextCharter(params: {
   }
 
   const targetId = params.removeMemberId;
+  // `base` comes from a host. What gets signed has to be the members the owner sees
+  const shown = new Set(group.members.map(m => m.id));
+  if (base.next.members.length !== shown.size || base.next.members.some(id => !shown.has(id))) {
+    throw new Error('The member list doesn’t add up. Refresh and try again.');
+  }
   if (targetId === nextOwner) {
     throw new Error('Hand over the group before removing the owner.');
   }
@@ -486,8 +491,19 @@ export function mergeChangesReply(params: {
   askedGroupIds: string[];
   reply: ChangesReply;
   state: MergeChangesState;
+  /** Whether this server may tell of any group: the person's own does, or any while restoring */
+  trusted?: 'all' | 'new';
 }): MergeChangesResult {
   const { serverId, askedGroupIds, reply, state } = params;
+  // A server only has a say about groups it hosts, going by what was known before this reply
+  const known = new Set(state.groups.keys());
+  const hosted = new Set<string>();
+  for (const g of state.groups.values()) {
+    if (g.hosts.some(h => h.id === serverId)) hosted.add(g.id);
+  }
+  const maySpeakFor = (groupId: string) =>
+    params.trusted === 'all' || hosted.has(groupId) || (params.trusted === 'new' && !known.has(groupId));
+
   const inSet = new Set(Array.isArray(reply.in) ? reply.in : []);
   const notHereSet = new Set(Array.isArray(reply.not_here) ? reply.not_here : []);
 
@@ -502,7 +518,7 @@ export function mergeChangesReply(params: {
   // 1. Groups: replace unless version is lower (or already marked out at same/higher version)
   if (Array.isArray(reply.groups)) {
     for (const incoming of reply.groups) {
-      if (!incoming?.id) continue;
+      if (!incoming?.id || !maySpeakFor(incoming.id)) continue;
       const outVer = state.outVersions?.get(incoming.id);
       if (outVer !== undefined && incoming.version <= outVer) {
         continue;
@@ -522,7 +538,7 @@ export function mergeChangesReply(params: {
   // 2. Out: counts unless version is lower than stored group's version
   if (reply.out && typeof reply.out === 'object') {
     for (const [groupId, outInfo] of Object.entries(reply.out)) {
-      if (!outInfo || typeof outInfo.version !== 'number') continue;
+      if (!outInfo || typeof outInfo.version !== 'number' || !maySpeakFor(groupId)) continue;
       const stored = state.groups.get(groupId);
       if (!stored || outInfo.version >= stored.version) {
         groupsOut[groupId] = outInfo;
@@ -544,7 +560,7 @@ export function mergeChangesReply(params: {
   if (reply.undone && typeof reply.undone === 'object') {
     for (const [groupId, shareIds] of Object.entries(reply.undone)) {
       if (!Array.isArray(shareIds) || shareIds.length === 0) continue;
-      if (!activeGroupIds.has(groupId)) continue;
+      if (!activeGroupIds.has(groupId) || !maySpeakFor(groupId)) continue;
       touchedGroupsForUndone.add(groupId);
       let set = state.undoneShares.get(groupId);
       if (!set) {
@@ -587,7 +603,7 @@ export function mergeChangesReply(params: {
   if (Array.isArray(reply.posts)) {
     for (const incoming of reply.posts) {
       if (!incoming?.group_id || !incoming?.link_id) continue;
-      if (!activeGroupIds.has(incoming.group_id)) continue;
+      if (!activeGroupIds.has(incoming.group_id) || !maySpeakFor(incoming.group_id)) continue;
       const key = postStateKey(incoming.group_id, incoming.link_id);
       const undoneSet = state.undoneShares.get(incoming.group_id) ?? new Set<string>();
       const merged = mergeOnePost(state.posts.get(key), incoming, undoneSet);
@@ -610,7 +626,7 @@ export function mergeChangesReply(params: {
   if (reply.cursors && typeof reply.cursors === 'object') {
     for (const [groupId, cursor] of Object.entries(reply.cursors)) {
       if (typeof cursor !== 'string') continue;
-      if (!activeGroupIds.has(groupId)) continue;
+      if (!activeGroupIds.has(groupId) || !maySpeakFor(groupId)) continue;
       cursorsToSet.push({ serverId, groupId, cursor });
       state.cursors.set(cursorStateKey(serverId, groupId), cursor);
     }

@@ -21,7 +21,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **Analyze Without Waiting**: `/analyze` accepts `"wait": false` to queue a link and answer at once.
 
 ### Security
-- **Signed Group Records and Replies**: Group records and requests are Ed25519-signed and verified, and replies from group hosts are signed so another server taking over an old address can't pose as them. Strangers' large image uploads are refused before reading the body, and removing someone ends the group's invite links.
+- **Signed Group Records and Replies**: Group records and requests are Ed25519-signed and verified, and replies from group hosts are signed so another server taking over an old address can't pose as them. Strangers' large image uploads are refused before reading the body, and removing someone ends the group's invite links. After a security review: ended invites can't be used by posing as a new host, a host only has a say about the groups it hosts, and an invite link can't change a group's addresses without asking.
 - **Stored Keys (app)**: The person's identity key and the background sender's copy of the access token are encrypted with Android's Keystore.
 - **Access Token Leak**: `/connect-info` no longer returns the access token in any environment.
 - **Private Address Links**: Links, redirects and thumbnails that lead to private or local network addresses are refused. Page downloads ignore proxy environment variables.

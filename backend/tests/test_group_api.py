@@ -7,6 +7,7 @@ import base64
 import io
 import json
 import sys
+import time
 from pathlib import Path
 
 import pytest
@@ -308,11 +309,11 @@ def test_cancelled_and_expired_invites_at_the_door(server, group):
     before = later()
     server.records(group.owner, group.add(group.owner, "cancel", {"key": invite.id}))
     who = key()
-    assert server.records(who, group.join(who, invite, t=before)) == [("refused", "invalid")]
+    assert server.records(who, group.join(who, invite, t=before)) == [("refused", "not_here")]
     old = group.invite(t=records.now_ms() - 8 * DAY)
     server.records(group.owner, group.records[-1])
     assert server.records(who, group.join(who, old, t=records.now_ms() - 7 * DAY - 1000)) == [
-        ("refused", "invalid")]
+        ("refused", "not_here")]
 
 
 def test_leaving_and_rejoining(server, group):
@@ -591,3 +592,96 @@ def test_the_invite_page(client, hosting):
     assert reply.status_code == 200 and "superbrain://invite#" in reply.text
     policy = reply.headers["content-security-policy"]
     assert "default-src 'none'" in policy and "unsafe-inline" not in policy
+
+
+# ── Found in the security review ────────────────────────────────────────────
+
+@pytest.mark.parametrize("ended", ["cancelled", "expired"])
+def test_an_ended_invite_does_not_come_in_as_a_new_host(server, group, ended):
+    # A join signed with an old time is only stopped at the door, which a host's
+    # request doesn't pass. So whoever sends one has to be a host already.
+    start = records.now_ms() - 8 * DAY
+    invite = group.invite(t=start, days=30 if ended == "cancelled" else 7)
+    server.records(group.owner, group.records[-1])
+    if ended == "cancelled":
+        server.records(group.owner, group.add(group.owner, "cancel", {"key": invite.id}))
+    stranger, own_server = key(), key()
+    join, host = group.join(stranger, invite, t=start + 1000), group.host(stranger, own_server)
+    assert server.records(stranger, join) == [("refused", "not_here")]
+    for sent in ([join, host], [host]):
+        assert set(server.records(own_server, *sent)) == {("refused", "not_here")}
+    assert member_ids(server, group) == {group.owner.id}
+    assert server.post(own_server, "/g/v1/sync", {"group": group.id, "after": None})[0] == 404
+
+
+def test_someone_outside_learns_nothing_from_refusals(server, group):
+    group.host(group.owner, key())  # not sent
+    other = Group()
+    who = key()
+    for there in (group, other):
+        invite = key()
+        bad = rec(who, there.id, "join", {"key": invite.id, "proof": key().sign("x")})
+        good = rec(who, there.id, "join", {
+            "key": invite.id, "proof": invite.sign(records.join_text(there.id, who.id))})
+        assert server.records(who, bad, good, there.undo(who, there.head), there.add(who, "leave", {})) == [
+            ("refused", "not_here")] * 4
+
+
+def test_many_control_records_stay_cheap(server, group, hosting):
+    asha = group.member()
+    server.records(group.owner, *group.records[-2:-1])
+    server.records(asha, group.records[-1])
+    wanted = key()
+    batch = [rec(asha, group.id, "invite", {"key": wanted.id, "to": None, "epoch": 1,
+                                            "expires": records.now_ms() + DAY + n}) for n in range(1000)]
+    batch += [rec(key(), group.id, "join", {"key": wanted.id, "proof": key().sign(str(n))}) for n in range(1000)]
+    batch += [rec(asha, group.id, "cancel", {"key": wanted.id}) for _ in range(500)]
+    hosting.store.add(batch)
+    started = time.monotonic()
+    assert server.records(group.owner, *[group.invite() and group.records[-1] for _ in range(20)]) == [
+        ("new", None)] * 20
+    assert time.monotonic() - started < 8
+
+
+def test_what_one_person_can_pile_up_is_limited(server, group, monkeypatch):
+    asha = group.member()
+    server.records(group.owner, group.records[-2])
+    server.records(asha, group.records[-1])
+
+    def undo(who, count):
+        return rec(who, group.id, "undo", {"shares": [key().id for _ in range(count)]})
+
+    monkeypatch.setattr(store_module, "MAX_UNSEEN_UNDOS", 300)
+    assert server.records(asha, undo(asha, 200), undo(asha, 100), undo(asha, 1)) == [
+        ("new", None), ("new", None), ("refused", "invalid")]
+    share = group.share(asha, "https://example.com/mine")
+    assert server.records(asha, share, group.undo(asha, share)) == [("new", None)] * 2
+    assert server.records(asha, group.undo(asha, share)) == [("known", None)]
+
+    monkeypatch.setattr(store_module, "MAX_CONTROL", 5)
+    sent = []
+    for _ in range(6):
+        group.invite(by=asha)
+        sent.append(group.records[-1])
+    assert ("refused", "slow_down") in server.records(asha, *sent)
+    monkeypatch.setattr(store_module, "MAX_TAKING_BACK", 2)
+    assert server.records(asha, *[group.add(asha, "forget", {}) for _ in range(3)]) == [
+        ("new", None), ("new", None), ("refused", "slow_down")]
+
+
+def test_someone_removed_can_only_take_back_their_own(server, group):
+    ravi = group.member()
+    share = group.share(ravi, "https://example.com/mine")
+    server.records(group.owner, group.records[-3])
+    server.records(ravi, *group.records[-2:])
+    server.records(group.owner, group.charter(remove=[ravi]))
+    assert server.records(ravi, rec(ravi, group.id, "undo", {"shares": [key().id]})) == [("refused", "invalid")]
+    assert server.records(ravi, group.undo(ravi, share)) == [("new", None)]
+
+
+def test_strangers_get_little_room(server, client, group, monkeypatch):
+    big = json.dumps({"records": ["x" * 70_000]}).encode()
+    assert server.signed(key(), "POST", "/g/v1/records", big)[0] == 413
+    assert server.signed(group.owner, "POST", "/g/v1/records", big)[0] == 200
+    monkeypatch.setattr(routes, "LARGE_BODIES", 0)
+    assert server.signed(group.owner, "POST", "/g/v1/records", big)[0] == 429

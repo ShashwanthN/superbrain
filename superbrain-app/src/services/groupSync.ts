@@ -72,6 +72,7 @@ class GroupSyncService {
                 askedGroupIds: [...asked],
                 reply,
                 state,
+                trusted: 'new',
               });
               await localDb.applyMergedChanges(merged, { workingHostId: host.id, syncedAt: Date.now() });
               if (page === 0) answered += 1;
@@ -203,6 +204,7 @@ class GroupSyncService {
                 askedGroupIds: activeGroupIds,
                 reply,
                 state,
+                trusted: host.id === ownServer?.id ? 'all' : undefined,
               });
 
               await localDb.applyMergedChanges(merged, {

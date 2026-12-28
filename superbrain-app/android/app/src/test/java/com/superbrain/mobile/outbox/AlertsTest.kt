@@ -121,10 +121,11 @@ class AlertsTest {
     @Test
     fun readsOutAndGroups() {
         val all = Changes()
-        val (answered, more) = all.add(JSONObject("""{"out":{"g":{"version":3,"reason":"removed"}},"groups":[{"id":"h","version":2}]}"""))
+        val (answered, more) = all.add(JSONObject("""{"out":{"g":{"version":3,"reason":"removed"}},"groups":[{"id":"h","version":2},{"id":"other","version":9}]}"""), setOf("g", "h"))
         assertEquals(setOf("g"), answered)
         assertEquals(false, more)
         assertEquals(3, all.out["g"])
         assertEquals(2, all.groups.getValue("h").getInt("version"))
+        assertEquals(setOf("h"), all.groups.keys)  // it doesn't host the other one
     }
 }

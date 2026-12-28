@@ -98,18 +98,22 @@ class Changes {
     val out = mutableMapOf<String, Int>()
     val cursors = mutableMapOf<String, String>()
 
-    /** Returns the groups this page answers for, and whether there are more pages. */
-    fun add(body: JSONObject): Pair<Set<String>, Boolean> {
+    /**
+     * @param from the groups this host has a part in. What it says about others doesn't count
+     * @return the groups this page answers for, and whether there are more pages
+     */
+    fun add(body: JSONObject, from: Set<String>): Pair<Set<String>, Boolean> {
         val answered = mutableSetOf<String>()
-        body.optJSONArray("in")?.let { answered += it.strings() }
+        body.optJSONArray("in")?.let { answered += it.strings().filter(from::contains) }
         body.optJSONObject("out")?.let { left ->
-            left.keys().forEach {
+            left.keys().asSequence().filter(from::contains).forEach {
                 out[it] = left.getJSONObject(it).optInt("version")
                 answered += it
             }
         }
-        body.optJSONArray("groups")?.objects()?.forEach { groups[it.getString("id")] = it }
-        body.optJSONArray("posts")?.objects()?.forEach { post ->
+        body.optJSONArray("groups")?.objects()?.filter { it.getString("id") in from }
+            ?.forEach { groups[it.getString("id")] = it }
+        body.optJSONArray("posts")?.objects()?.filter { it.getString("group_id") in from }?.forEach { post ->
             post.getJSONArray("shares").objects().forEach {
                 shares += Share(
                     post.getString("group_id"), it.getString("id"), post.getString("link_id"), post.text("title"),
@@ -118,7 +122,7 @@ class Changes {
             }
         }
         body.optJSONObject("undone")?.let { byGroup ->
-            byGroup.keys().forEach { undone += byGroup.getJSONArray(it).strings() }
+            byGroup.keys().asSequence().filter(from::contains).forEach { undone += byGroup.getJSONArray(it).strings() }
         }
         body.optJSONObject("cursors")?.let { map -> map.keys().forEach { cursors[it] = map.getString(it) } }
         body.optJSONArray("asks")?.objects()?.forEach {
@@ -148,7 +152,8 @@ fun fetchChanges(
     val pending = groups.mapTo(mutableSetOf()) { it.id }
     val hosts = groups.flatMap { it.hosts }.sortedBy { it.address == null }.distinctBy { it.id }
     for (host in client.ordered(hosts)) {
-        val asked = groups.filter { group -> group.id in pending && group.hosts.any { it.id == host.id } }.map { it.id }
+        val theirs = groups.filter { group -> group.hosts.any { it.id == host.id } }.map { it.id }.toSet()
+        val asked = theirs.filter { it in pending }
         if (asked.isEmpty()) continue
         val at = asked.associateWithTo(mutableMapOf()) { cursor(host.id, it) }
         for (page in 1..20) {
@@ -158,7 +163,7 @@ fun fetchChanges(
             val reply = client.ask(host, key, "POST", "/g/v1/changes", body.toString().toByteArray()).reply
             if (reply == null || reply.status != 200) break
             // One host's malformed answer must not stop the others
-            val (answered, more) = runCatching { all.add(reply.json()!!) }.getOrNull() ?: break
+            val (answered, more) = runCatching { all.add(reply.json()!!, theirs) }.getOrNull() ?: break
             asked.forEach { group ->
                 all.cursors[group]?.let {
                     at[group] = it

@@ -10,7 +10,6 @@ import {
   KeyboardAvoidingView,
   StatusBar,
   Share,
-  Clipboard,
 } from 'react-native';
 import { Ionicons } from '@expo/vector-icons';
 import * as Haptics from 'expo-haptics';
@@ -18,6 +17,7 @@ import { NativeStackScreenProps } from '@react-navigation/native-stack';
 import { RootStackParamList } from '../../App';
 import { colors } from '../theme/colors';
 import groupsService from '../services/groups';
+import { copySecret } from '../services/nativeOutbox';
 import localDb from '../services/localDb';
 import { LocalGroupRecord } from '../services/groupTypes';
 import { formatGroupError, pickGroupPhoto } from '../services/groupFormat';
@@ -210,9 +210,14 @@ const ProfileScreen = ({ navigation, route }: Props) => {
     }
   };
 
-  const handleCopyCode = () => {
+  const handleCopyCode = async () => {
     if (!recoveryCode) return;
-    Clipboard.setString(recoveryCode);
+    try {
+      await copySecret(recoveryCode);
+    } catch (err) {
+      showToast(formatGroupError(err, 'Could not copy your recovery code.'), 'error');
+      return;
+    }
     Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);
     showToast('Recovery code copied.', 'success');
   };

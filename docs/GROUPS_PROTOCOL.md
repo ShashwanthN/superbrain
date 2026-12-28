@@ -7,7 +7,7 @@ The contract between the phone app and SuperBrain servers that host groups. Chan
 - A **group** is a set of small signed **records**: "Asha shared this link", "Ravi joined", "the owner removed Tom".
 - A **host** is a member's SuperBrain server that keeps all records of the group. A group has 1 to 10 hosts.
 - Hosts copy records to each other. Everyone works out the group's state from the records with the same rules, so any host can answer for the group, and the order in which records arrive never matters.
-- Records are signed by the person (or server) that made them. A host can hold records back, but can't invent or change them.
+- Records are signed by the person (or server) that made them. A host can hold records back, but can't invent or change them for other hosts. A phone doesn't get the records, so within a group it relies on the hosts of that group (section 5, merging).
 - There are no accounts. A person is a key that their phone made.
 
 ## 2. Keys, text and signatures
@@ -116,6 +116,8 @@ A share's record is dropped for good only when its own author undoes it or a `fo
 
 ### Known limits
 
+- Times are chosen by the author. A member's server could pass on a `join` with an old date for an invite that has ended. A member can invite people anyway, so this gives them little; the owner sees every member and can remove them.
+- A member's server can fill the group with up to 50,000 records.
 - A former owner whose server still hosts the group could, with a changed app, sign an old-looking charter from before the handover, and it could win. Hosts can't tell which came first. Removing that person ends it: their server is then no longer a host, and phones can't bring in a charter that isn't based on the current one.
 - A former owner's `undo` and `cancel` count for the time they were the owner.
 
@@ -148,6 +150,7 @@ A caller treats a reply without a right signature as no reply: another server ma
 | 409 | `stale` | The charter's `prev` isn't current |
 | 410 | `group_deleted` | |
 | 422 | `invalid`, `link_not_allowed` | |
+| 413 | `invalid` | Body too large. 64 KB for anyone who isn't a member or host of a group here; otherwise 4 MB for `records`, 5 MB for `blobs`, 128 KB for `sync` |
 | 429 | `slow_down` | With `Retry-After` |
 | 503 | `catching_up` | Just started and still asking the other hosts. With `Retry-After` |
 
@@ -162,7 +165,9 @@ A caller treats a reply without a right signature as no reply: another server ma
 
 ### For people
 
-`POST /g/v1/records` `{records: [1 to 50]}` → `{results: [{id, status: "new"|"known"|"refused", code}]}`. All records must be the caller's own. `code` is one of the error codes, or `removed` (only the owner can ask you back), `group_full`, `too_many_hosts`. A `join` and the joiner's `profile` go in one request. Records of a group this server doesn't host: `not_here`.
+`POST /g/v1/records` `{records: [1 to 50]}` → `{results: [{id, status: "new"|"known"|"refused", code}]}`. All records must be the caller's own. `code` is one of the error codes, or `removed` (only the owner can ask you back), `group_full`, `too_many_hosts`. A `join` and the joiner's `profile` go in one request. Records of a group this server doesn't host: `not_here`.. Someone who isn't in the group gets `not_here` for everything, as if it weren't hosted.
+
+Limits for one person in one group, from phones: 2,000 invites, joins and the like, 100 leaves and forgets, and undos naming at most 1,000 shares the host doesn't know. Someone no longer in the group can only undo shares of theirs that the host knows.
 
 `PUT /g/v1/blobs`, the body is a JPEG, PNG or WebP of at most 5 MB → `{hash}`. For members of a group hosted here. The server re-encodes it (512 px, no metadata); `hash` is `b64(SHA-256)` of the result.
 
@@ -196,6 +201,7 @@ Times in these are milliseconds. A cursor is text that only its server understan
 
 **How a phone merges replies of different hosts.** One host may be behind another.
 
+- What a server says about a group counts only if the phone knew it as a host of that group before the reply. The person's own server is believed about any group, and so is any server about unknown groups while restoring a recovery code.
 - It keeps every undone share ID it was told. A post shows while it has a share that isn't undone.
 - Shares are added up, never dropped, except when `undone`. A `ready` post never goes back to `waiting` or `failed`.
 - A `Group` replaces the stored one unless its `version` is lower. `out` counts unless its `version` is lower.
@@ -209,7 +215,7 @@ Times in these are milliseconds. A cursor is text that only its server understan
 
 `POST /g/v1/records` also works for a host, with records of anyone, but only of groups it hosts too.
 
-A host that was just added sends its `host` record along with the first `records` request, before `sync`.
+A host that was just added sends its `host` record in a `records` request of its own, before anything else. It is taken only if the record's author is a member by the records already here. A `join` that comes along doesn't count: only phones' joins are checked against the clock, so an ended invite could otherwise be used with an old date.
 
 - Every host keeps a `sync` request open to every other host that has an address.
 - A host without an address also sends its new records to them.
@@ -254,4 +260,4 @@ payload: b64(JSON {"v": 1, "g": group ID, "s": b64(16 random bytes), "h": [[serv
 - The invite key's seed is `SHA-256("superbrain-invite-1\n" + the 16 bytes)`.
 - The part after `#` isn't sent to the web server. The page's script turns it into the `superbrain://` link.
 - `h` lists up to 3 hosts, so the invite works while any of them is up. The app reads the link itself and doesn't need the page.
-- Opening an invite for a group you're already in only updates the addresses of hosts you already know. A link is no proof that a server hosts the group.
+- Opening an invite for a group you're already in changes nothing, unless none of its hosts answers. Then the app shows the new addresses the link has for hosts you already know, and uses them if you say yes. A link is no proof that a server hosts the group.

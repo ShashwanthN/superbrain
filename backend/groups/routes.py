@@ -24,6 +24,7 @@ SMALL_BODY = 64 * 1024
 SYNC_BODY = 128 * 1024
 RECORDS_BODY = 4 * 1024 * 1024
 BODY_TIME = 60          # seconds for a whole body to arrive
+LARGE_BODIES = 16       # read at the same time, and only from people and hosts we know
 CLOCK_SLACK = 5 * 60 * 1000
 MAX_WAIT = 25
 POLL = 0.3
@@ -63,6 +64,7 @@ class Signatures:
     def __init__(self, app, hosting):
         self.app = app
         self.hosting = hosting  # called for the current one
+        self._large = 0
 
     async def __call__(self, scope, receive, send):
         path = scope.get("path", "")
@@ -115,26 +117,25 @@ class Signatures:
                 limit = SYNC_BODY
             elif path == "/g/v1/blobs":
                 limit = images.MAX_UPLOAD
-                # A stranger's 5 MB are not read at all
-                if not await asyncio.to_thread(self._known, key):
+            # The signature is over the body, so whoever isn't known gets little
+            # room. Joining, or introducing oneself as a new host, fits in it.
+            if limit > SMALL_BODY and not await asyncio.to_thread(self._known, key):
+                if path == "/g/v1/blobs":
                     raise _not_here()
+                limit = SMALL_BODY
         length = headers.get("content-length", "")
         if length.isdigit() and int(length) > limit:
             raise GroupError(413, "invalid", "The request is too large")
-        data = bytearray()
-        try:
-            async with asyncio.timeout(BODY_TIME):
-                while True:
-                    message = await receive()
-                    if message["type"] != "http.request":
-                        break
-                    data += message.get("body", b"")
-                    if len(data) > limit:
-                        raise GroupError(413, "invalid", "The request is too large")
-                    if not message.get("more_body"):
-                        break
-        except TimeoutError:
-            raise _invalid("The request took too long to arrive") from None
+        if limit == SMALL_BODY or (length.isdigit() and int(length) <= SMALL_BODY):
+            data = await self._read(receive, min(limit, SMALL_BODY))
+        else:
+            if self._large >= LARGE_BODIES:
+                raise GroupError(429, "slow_down", "Busy, try again shortly", {"Retry-After": "5"})
+            self._large += 1
+            try:
+                data = await self._read(receive, limit)
+            finally:
+                self._large -= 1
 
         if claimed:
             target = scope.get("raw_path", path.encode()).decode("latin-1").split("?")[0]
@@ -159,6 +160,23 @@ class Signatures:
             return await receive()
 
         return replay
+
+    @staticmethod
+    async def _read(receive, limit) -> bytearray:
+        data = bytearray()
+        try:
+            async with asyncio.timeout(BODY_TIME):
+                while True:
+                    message = await receive()
+                    if message["type"] != "http.request":
+                        return data
+                    data += message.get("body", b"")
+                    if len(data) > limit:
+                        raise GroupError(413, "invalid", "The request is too large")
+                    if not message.get("more_body"):
+                        return data
+        except TimeoutError:
+            raise _invalid("The request took too long to arrive") from None
 
     def _known(self, key) -> bool:
         store = self.hosting().store
@@ -287,6 +305,16 @@ def post_records(request: Request, key: str = Depends(signer), data: bytes = Dep
         m = store.membership(gid)
         return {h["id"] for h in m.hosts} if m else set()
 
+    def introduced(gid):
+        """
+        Whether a member we know says that this server hosts the group. Their
+        own join doesn't count if it comes along: joins are only checked against
+        the clock when a phone sends them.
+        """
+        m = store.membership(gid)
+        return bool(m) and any(r.group == gid and r.kind == "host" and r.d["server"] == key
+                               and r.author in m.members for _, r in found)
+
     groups = {r.group for _, r in found}
     is_host = any(key in hosts(gid) for gid in groups) or any(
         r.kind == "host" and r.d["server"] == key and r.author != key for _, r in found)
@@ -296,6 +324,10 @@ def post_records(request: Request, key: str = Depends(signer), data: bytes = Dep
             for gid in groups:
                 part = [(i, r) for i, r in found if r.group == gid]
                 before = key in hosts(gid)
+                if not before and not introduced(gid):
+                    for position, r in part:
+                        results[position] = {"id": r.id, "status": "refused", "code": "not_here"}
+                    continue
                 db.execute("SAVEPOINT one_group")
                 added = store.add([r for _, r in part], source=key)
                 if before or key in hosts(gid):  # stopping is something a host tells too

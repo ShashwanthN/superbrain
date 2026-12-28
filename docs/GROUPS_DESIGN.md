@@ -81,7 +81,7 @@ Android picks and orders the suggested row, so [an app can't guarantee that its 
 - The phone knows all hosts and uses any that answers. A share counts as sent once one host has it.
 - A host that was off asks the others what changed before it answers.
 - **At least one host needs an address that works from outside.** Hosts on home Wi-Fi without one still help: they keep a copy and write summaries.
-- If a host's address changes, it tells the others, and phones learn it from any host that is up. If the only host's address changes, people need a new invite link; opening it updates the group they already have.
+- If a host's address changes, it tells the others, and phones learn it from any host that is up. If the only host's address changes, people need a new invite link; opening it updates the group they already have, after asking them.
 
 ### Who writes the summary
 
@@ -97,7 +97,7 @@ Android picks and orders the suggested row, so [an app can't guarantee that its 
 ### Limits of this design
 
 - **Removing someone reaches a host when it hears of it.** A host that comes back while all others are off still knows the old list, and lets the person in until it reaches another host.
-- **Hosts can read the group.** So can every member. A host can also hold things back, but can't fake a share, a removal or a member, because everything is signed.
+- **Hosts can read the group.** So can every member. The other hosts notice anything a host makes up, because every record is signed. Phones don't check the records themselves: a dishonest host could show wrong things **inside a group it hosts** to the phones that ask it. It can't touch your other groups or your library. So let only people you trust into a group.
 - **A summary is one host's word.** A dishonest member could write a wrong one. It is shown as "Analysed by Ravi's server", and the link itself can't be changed.
 - **Two owner's phones** used at the same moment, with hosts that can't reach each other, can make two versions of the group's settings. One wins and the other change has to be made again.
 

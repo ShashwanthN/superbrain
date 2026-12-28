@@ -1,5 +1,8 @@
 package com.superbrain.mobile.outbox
 
+import android.content.ClipData
+import android.content.ClipboardManager
+import android.os.PersistableBundle
 import com.facebook.react.ReactPackage
 import com.facebook.react.bridge.Arguments
 import com.facebook.react.bridge.NativeModule
@@ -99,6 +102,17 @@ class OutboxModule(context: ReactApplicationContext) : ReactContextBaseJavaModul
 
     @ReactMethod
     fun getRecoveryCode(promise: Promise) = run(promise) { api.recoveryCode() }
+
+    /** Copies text that the clipboard's preview should hide. */
+    @ReactMethod
+    fun copySecret(text: String, promise: Promise) = run(promise) {
+        val clip = ClipData.newPlainText("", text)
+        clip.description.extras = PersistableBundle().apply {
+            putBoolean("android.content.extra.IS_SENSITIVE", true)
+        }
+        reactApplicationContext.getSystemService(ClipboardManager::class.java).setPrimaryClip(clip)
+        null
+    }
 
     @ReactMethod
     fun removeIdentity(promise: Promise) = run(promise) { api.removeIdentity() }

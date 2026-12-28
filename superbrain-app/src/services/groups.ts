@@ -853,7 +853,7 @@ class GroupsService {
     try {
       ({ hostId } = await groupApi.sendRecords(hosts, [joinRec, profileRec]));
     } catch (err) {
-      if (err instanceof GroupApiError && (err.code === 'invalid' || err.code === 'stale')) {
+      if (err instanceof GroupApiError && ['invalid', 'stale', 'not_here'].includes(err.code)) {
         throw new GroupApiError({ status: 422, code: 'invite_invalid', message: 'This invite no longer works.' });
       }
       throw err;

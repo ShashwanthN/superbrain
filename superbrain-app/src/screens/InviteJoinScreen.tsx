@@ -24,10 +24,12 @@ import {
   parseInviteLink,
   resolveGroupBlobUrl,
 } from '../services/groupAddress';
-import { HostRef, InvitePreview } from '../services/groupTypes';
+import { mergeHostsFromInvite } from '../services/groupLogic';
+import { HostRef, InvitePreview, LocalGroupRecord } from '../services/groupTypes';
 import { formatExpiry, formatGroupError } from '../services/groupFormat';
 import { requestGroupNotificationPermissionOnce } from '../services/notificationService';
 import GroupAvatar from '../components/GroupAvatar';
+import ConfirmDialog from '../components/ConfirmDialog';
 import CustomToast from '../components/CustomToast';
 
 type Props = NativeStackScreenProps<RootStackParamList, 'InviteJoin'>;
@@ -38,6 +40,8 @@ const InviteJoinScreen = ({ navigation, route }: Props) => {
   const [parsed, setParsed] = useState<ParsedInviteLink | null>(null);
   const [preview, setPreview] = useState<InvitePreview | null>(null);
   const [alreadyMember, setAlreadyMember] = useState(false);
+  // New addresses a link has for a group of this person that can't be reached
+  const [moved, setMoved] = useState<{ group: LocalGroupRecord; hosts: HostRef[] } | null>(null);
 
   const [loading, setLoading] = useState(false);
   const [joining, setJoining] = useState(false);
@@ -55,6 +59,28 @@ const InviteJoinScreen = ({ navigation, route }: Props) => {
     setToast({ visible: true, message, type });
   };
 
+  const openGroup = (groupId: string) => {
+    setTimeout(() => navigation.replace('GroupDetail', { groupId }), 300);
+  };
+
+  const closeMoved = async (accept: boolean) => {
+    if (!moved) return;
+    const { group, hosts } = moved;
+    setMoved(null);
+    if (accept) {
+      await groupsService.updateGroupHostsFromInvite(group.id, hosts);
+      groupSyncService.syncGroups([group.id]).catch(() => {});
+    }
+    openGroup(group.id);
+  };
+
+  const movedAddresses = moved
+    ? mergeHostsFromInvite(moved.group.hosts, moved.hosts)
+        .hosts.filter(h => h.address !== moved.group.hosts.find(o => o.id === h.id)?.address)
+        .map(h => `${h.name || 'A server'}: ${h.address}`)
+        .join('\n')
+    : '';
+
   const inspectLink = async (link: string) => {
     setError(null);
     setPreview(null);
@@ -71,25 +97,25 @@ const InviteJoinScreen = ({ navigation, route }: Props) => {
     setParsed(invite);
     const hosts: HostRef[] = invite.payload.h.map(([id, address]) => ({ id, address }));
 
-    // If the person is already in this group, only update its hosts and open it
-    const existing = await localDb.getGroup(invite.payload.g);
+    // Someone already in this group just gets to see it. Anyone can write a link, so it may
+    // only change where the group is found if that is needed, and only with the person's yes
+    let existing = await localDb.getGroup(invite.payload.g);
+    if (existing) {
+      setLoading(true);
+      await groupSyncService.syncGroups([existing.id]).catch(() => {});
+      setLoading(false);
+      existing = (await localDb.getGroup(invite.payload.g)) ?? null;
+    }
     // When none of the hosts we know answers any more, a new invite is a way back in
     const wayBack = existing?.unreachable && !existing.hosts.some(h => hosts.some(n => n.id === h.id));
     if (existing && !wayBack) {
       setAlreadyMember(true);
-      const { updated } = await groupsService.updateGroupHostsFromInvite(
-        invite.payload.g,
-        hosts,
-      );
-      showToast(
-        updated
-          ? `Updated hosts for “${existing.name}”.`
-          : `You’re already in “${existing.name}”.`,
-        'info',
-      );
-      setTimeout(() => {
-        navigation.replace('GroupDetail', { groupId: existing.id });
-      }, 300);
+      if (existing.unreachable && mergeHostsFromInvite(existing.hosts, hosts).changed) {
+        setMoved({ group: existing, hosts });
+        return;
+      }
+      showToast(`You’re already in “${existing.name}”.`, 'info');
+      openGroup(existing.id);
       return;
     }
 
@@ -318,6 +344,16 @@ const InviteJoinScreen = ({ navigation, route }: Props) => {
           </View>
         ) : null}
       </ScrollView>
+
+      <ConfirmDialog
+        visible={moved !== null}
+        title="Use new addresses?"
+        message={`None of the servers of “${moved?.group.name}” answers. This link says they moved to:\n\n${movedAddresses}\n\nWhat you share will be sent there, so only accept a link from someone you trust.`}
+        confirmText="Use them"
+        icon="swap-horizontal-outline"
+        onCancel={() => closeMoved(false)}
+        onConfirm={() => closeMoved(true)}
+      />
 
       <CustomToast
         visible={toast.visible}

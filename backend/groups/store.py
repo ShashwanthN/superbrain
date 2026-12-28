@@ -25,7 +25,12 @@ MAX_MEMBERS = 100
 MAX_HOSTS = 10
 MAX_GROUPS = 100          # hosted by one server
 MAX_PENDING = 1000        # per group, records dated in the future
-ALWAYS_KEPT = ("charter", "forget", "undo", "leave")  # even in a full group
+ALWAYS_KEPT = ("charter", "forget", "undo", "leave")  # even in a full group, up to twice its size
+# What one person may add from a phone, over the life of a group. Nobody needs
+# near as many, and each costs every host space or work.
+MAX_CONTROL = 2000        # invites, joins, hosts...
+MAX_TAKING_BACK = 100     # leaves and forgets
+MAX_UNSEEN_UNDOS = 1000   # shares undone that this host doesn't know
 DAY = 86400
 
 SCHEMA = """
@@ -43,6 +48,7 @@ CREATE INDEX IF NOT EXISTS idx_records_author ON records (gid, author);
 CREATE TABLE IF NOT EXISTS undos (gid TEXT, share TEXT, undo TEXT, PRIMARY KEY (gid, share, undo));
 CREATE TABLE IF NOT EXISTS dropped (gid TEXT, id TEXT, PRIMARY KEY (gid, id));
 CREATE TABLE IF NOT EXISTS undone (gid TEXT, share TEXT, seq INTEGER, PRIMARY KEY (gid, share));
+CREATE INDEX IF NOT EXISTS idx_undos_undo ON undos (gid, undo);
 CREATE INDEX IF NOT EXISTS idx_undone_seq ON undone (gid, seq);
 CREATE TABLE IF NOT EXISTS posts (
     gid TEXT, link TEXT, body TEXT, status TEXT, seq INTEGER, updated INTEGER,
@@ -310,9 +316,9 @@ class Store:
         row = self.group_row(gid)
         if row["deleted"] and record.kind not in state.CONTROL:
             raise Refused("group_deleted")
-        if row["count"] >= MAX_GROUP_RECORDS and record.kind not in ALWAYS_KEPT:
+        if row["count"] >= MAX_GROUP_RECORDS * (2 if record.kind in ALWAYS_KEPT else 1):
             raise Refused("group_full")
-        change = changes.setdefault(gid, {"control": False, "view": False, "links": set()})
+        change = changes.setdefault(gid, {"control": False, "view": False, "links": set(), "undos": []})
         if record.kind == "profile":
             forgot = db.execute("SELECT MAX(t) FROM records WHERE gid = ? AND author = ? AND kind = 'forget'",
                                 (gid, record.author)).fetchone()[0]
@@ -338,11 +344,7 @@ class Store:
             for share in record.d["shares"]:
                 db.execute("INSERT OR IGNORE INTO undos VALUES (?, ?, ?)", (gid, share, record.id))
             change["links"] |= self._links_of(gid, record.d["shares"])
-            m = self.membership(gid)
-            if m and record.author == m.owner:
-                # The owner's undos are believed before the share arrives
-                for share in record.d["shares"]:
-                    self._mark_undone(gid, share)
+            change["undos"].append(record)
         elif record.kind == "forget":
             change["view"] = True
             for old in self._records("gid = ? AND author = ? AND kind = 'profile' AND t <= ?",
@@ -388,6 +390,11 @@ class Store:
             forgotten = {r["author"]: r["t"] for r in self.db.execute(
                 "SELECT author, MAX(t) AS t FROM records WHERE gid = ? AND kind = 'forget' GROUP BY author",
                 (gid,))}
+            for undo in change["undos"]:
+                # The owner's undos are believed before the share arrives
+                if undo.author == m.owner:
+                    for share in undo.d["shares"]:
+                        self._mark_undone(gid, share)
             for link in links:
                 self._settle_post(gid, m, link, forgotten)
         if change["control"] or change["view"]:
@@ -516,7 +523,10 @@ class Store:
             # The rules go by the record's own time; at the door the clock counts
             usable = any(i.d["key"] == d["key"] and i.d["expires"] + records.FUTURE >= now for i in m.invites)
             if not member and not usable:
-                raise Refused("removed" if outsider == "removed" else "invalid")
+                raise Refused(outsider)
+            if d["proof"] is not None and not records.verify(
+                    d["key"], records.join_text(gid, person), d["proof"]):
+                raise Refused("invalid" if member else outsider)
         elif kind in ("leave", "forget", "undo"):
             # Taking things back stays open to people who are no longer in
             if not (member or self.db.execute(
@@ -528,6 +538,15 @@ class Store:
                         f"SELECT 1 FROM records WHERE gid = ? AND id IN ({_marks(part)}) AND author != ?",
                         (gid, *part, person)).fetchone():
                     raise Refused("invalid")
+            if kind == "undo":
+                unseen = self._unseen(gid, person, d["shares"])
+                if unseen is None:
+                    return _result(record, "known")  # all of it is undone already
+                # Someone who left may take back what they shared, not name others
+                if unseen and (not member or unseen + self._unseen_undos(gid, person) > MAX_UNSEEN_UNDOS):
+                    raise Refused("invalid")
+            elif self._count(gid, person, ("leave", "forget")) >= MAX_TAKING_BACK:
+                raise Refused("slow_down")
         elif not member:
             raise Refused(outsider)
         elif kind == "charter":
@@ -547,6 +566,10 @@ class Store:
             if d["on"] and len({h["id"] for h in m.hosts} | {d["server"]}) > MAX_HOSTS:
                 raise Refused("too_many_hosts")
 
+        if kind in state.CONTROL and self._count(gid, person, state.CONTROL) >= MAX_CONTROL \
+                and kind not in ("charter", "leave"):
+            raise Refused("slow_down")
+
         changes = {}
         self._insert(record, None, changes)
         for group, change in changes.items():
@@ -556,10 +579,38 @@ class Store:
             raise Refused("invalid")  # raising rolls it back
         if kind == "join":
             if person not in after.members:
-                raise Refused("removed" if outsider == "removed" else "invalid")
+                raise Refused(outsider)
             if not member and len(after.members) > MAX_MEMBERS:
                 raise Refused("group_full")
         return _result(record, "new")
+
+    def _count(self, gid, person, kinds) -> int:
+        return self.db.execute(
+            f"SELECT COUNT(*) FROM records WHERE gid = ? AND author = ? AND kind IN ({_marks(kinds)})",
+            (gid, person, *kinds)).fetchone()[0]
+
+    def _unseen(self, gid, person, shares):
+        """How many of these shares this host doesn't know. None if they are all undone by `person`."""
+        unseen, new = 0, False
+        for share in set(shares):
+            if self.db.execute("SELECT 1 FROM dropped WHERE gid = ? AND id = ?", (gid, share)).fetchone():
+                continue
+            if self.db.execute("SELECT 1 FROM undos u JOIN records r ON r.gid = u.gid AND r.id = u.undo "
+                               "WHERE u.gid = ? AND u.share = ? AND r.author = ?",
+                               (gid, share, person)).fetchone():
+                continue
+            new = True
+            if not self.db.execute("SELECT 1 FROM records WHERE gid = ? AND id = ?", (gid, share)).fetchone():
+                unseen += 1
+        return unseen if new else None
+
+    def _unseen_undos(self, gid, person) -> int:
+        return self.db.execute(
+            "SELECT COUNT(*) FROM records r JOIN undos u ON u.gid = r.gid AND u.undo = r.id "
+            "WHERE r.gid = ? AND r.author = ? AND r.kind = 'undo' "
+            "AND NOT EXISTS (SELECT 1 FROM records s WHERE s.gid = u.gid AND s.id = u.share) "
+            "AND NOT EXISTS (SELECT 1 FROM dropped d WHERE d.gid = u.gid AND d.id = u.share)",
+            (gid, person)).fetchone()[0]
 
     # ── Hosting ─────────────────────────────────────────────────────────────
 

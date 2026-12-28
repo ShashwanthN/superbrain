@@ -19,7 +19,7 @@ CATCH_UP = 20
 BACKOFF = 2.0
 BACKOFF_MAX = 60
 WORKING_TTL = 120
-BATCH = 40                  # records per push, next to up to 10 host records
+BATCH = 50                  # records per push
 BATCH_BYTES = 1536 * 1024
 
 
@@ -83,7 +83,8 @@ class Hosting:
                 continue
             if record.group == gid:
                 found.append(record)
-        return found, cursor, reply.get("more") is True, reply.get("working")
+        # An empty page can't have more behind it: that would go round for ever
+        return found, cursor, reply.get("more") is True and bool(wires), reply.get("working")
 
     def pull(self, gid, server, address, wait=0) -> bool:
         """Take what is new at one host. True if there is more."""
@@ -127,8 +128,9 @@ class Hosting:
         peer = self.store.peer(gid, server)
         after = max(peer["pushed"] if unreachable or not leaving else 0,
                     peer["taken"] if everything else 0)
-        # Ahead of every batch, so that a new host is known to be one. Not when
-        # leaving: that would follow the record that says we stopped.
+        # Ahead of the rest and by itself, since a new host isn't known to be one
+        # and gets no room for more. Not when leaving: that would follow the
+        # record that says we stopped.
         mine = [] if leaving else self.store.own_host_records(gid, self.config.id)[-10:]
         while True:
             wires, last, more = self.store.records_after(
@@ -136,10 +138,12 @@ class Hosting:
                 skip_source=server)
             if not wires:
                 return
+            if mine:
+                self.send(gid, server, address, mine)
+                mine = []
             if everything:
                 self._send_blobs(server, address, wires)
-            seen = {w["p"] for w in wires}
-            self.send(gid, server, address, [w for w in mine if w["p"] not in seen] + wires)
+            self.send(gid, server, address, wires)
             after = last
             self.store.set_peer(gid, server, pushed=after)
             if not more:

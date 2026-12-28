@@ -137,6 +137,7 @@ type NativeOutbox = {
   createIdentity(): Promise<Identity>;
   restoreIdentity(code: string): Promise<Identity>;
   getRecoveryCode(): Promise<string>;
+  copySecret(text: string): Promise<null>;
   removeIdentity(): Promise<null>;
   signRecord(groupId: string, kind: string, data: string): Promise<SignedRecord>;
   newInvite(): Promise<{ secret: string; key: string }>;
@@ -186,6 +187,9 @@ export const restoreIdentity = async (code: string) => need().restoreIdentity(co
 
 /** 8 groups of 4 characters. Whoever has it can act as this person. */
 export const getRecoveryCode = async () => need().getRecoveryCode();
+
+/** Copies text that the clipboard's preview should hide. */
+export const copySecret = async (text: string) => need().copySecret(text);
 
 /** Forgets the key, all groups and everything not sent to them yet. */
 export const removeIdentity = () => done(native?.removeIdentity());

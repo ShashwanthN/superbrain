@@ -94,13 +94,18 @@ def _members(chain, control, upto=None):
         if r.t < epoch_start and r.author in charter.d["members"]:
             joined[r.author] = max(r.t, joined.get(r.author, 0))
 
-    invites = {}
+    # Anyone in the group can send many invites and cancels of one key, so only
+    # what can make a difference is kept: the last `expires`, the first cancel
+    invites = {}  # (key, to) -> {inviter: expires}
     for r in by_kind["invite"]:
         if r.d["epoch"] == epoch:
-            invites.setdefault(r.d["key"], []).append(r)
-    cancels = {}
+            found = invites.setdefault((r.d["key"], r.d["to"]), {})
+            found[r.author] = max(r.d["expires"], found.get(r.author, 0))
+    cancels = {}  # key -> {author: t}; None for whoever was the owner then
     for r in by_kind["cancel"]:
-        cancels.setdefault(r.d["key"], []).append(r)
+        found = cancels.setdefault(r.d["key"], {})
+        for who in (r.author, None) if _owner_at(chain, r.t) == r.author else (r.author,):
+            found[who] = min(r.t, found.get(who, r.t))
 
     def left_at(person):
         t = leaves.get(person)
@@ -108,35 +113,39 @@ def _members(chain, control, upto=None):
             return None
         return t
 
-    def cancelled(invite, t):
-        return any(t > c.t and (c.author in (invite.author, owner) or _owner_at(chain, c.t) == c.author)
-                   for c in cancels.get(invite.d["key"], ()))
-
-    def allows(invite, join):
-        person, inviter = join.author, invite.author
-        if inviter not in everyone or join.t > invite.d["expires"] or cancelled(invite, join.t):
+    def allows(join, inviter, expires, directed):
+        if inviter not in everyone or join.t > expires:
+            return False
+        ended = cancels.get(join.d["key"], {})
+        if any(join.t > ended[who] for who in (inviter, owner, None) if who in ended):
             return False
         gone = left_at(inviter)
         if gone is not None and join.t > gone:
             return False
-        to = invite.d["to"]
-        if person in removed and (to != person or inviter != owner):
-            return False
-        if to is not None:
-            return to == person  # a directed invite lets nobody else in, proof or not
-        return records.verify(invite.d["key"], records.join_text(charter_group, person), join.d["proof"])
+        return join.author not in removed or (directed and inviter == owner)
 
-    charter_group = chain[0].id
-    waiting, accepted, changed = list(by_kind["join"]), [], True
+    waiting = []  # (join, its invites as (inviter, expires, directed))
+    for join in by_kind["join"]:
+        key, person = join.d["key"], join.author
+        # A directed invite lets nobody else in, proof or not
+        ways = [(i, e, True) for i, e in invites.get((key, person), {}).items()]
+        open_ones = invites.get((key, None))
+        if open_ones and records.verify(key, records.join_text(chain[0].id, person), join.d["proof"]):
+            ways += [(i, e, False) for i, e in open_ones.items()]
+        if ways:
+            waiting.append((join, ways))
+    accepted, changed = [], True
     while changed:
-        changed = False
-        for join in list(waiting):
-            if any(allows(i, join) for i in invites.get(join.d["key"], ())):
+        changed, still = False, []
+        for join, ways in waiting:
+            if any(allows(join, *way) for way in ways):
                 everyone.add(join.author)
                 joined[join.author] = max(join.t, joined.get(join.author, 0))
                 accepted.append(join)
-                waiting.remove(join)
                 changed = True
+            else:
+                still.append((join, ways))
+        waiting = still
     left = {p: left_at(p) for p in everyone if left_at(p) is not None}
     return everyone, left, accepted
 
@@ -201,12 +210,17 @@ def membership(group, control) -> Membership | None:
         epoch=epoch, members=members, left=left, past=dict(charter.d["past"]),
         invites=[])
 
-    cancels = [r for r in control if r.kind == "cancel"]
+    cancels = {}  # key -> who cancelled it, None for someone who was the owner then
+    for c in control:
+        if c.kind == "cancel":
+            who = cancels.setdefault(c.d["key"], set())
+            who.add(c.author)
+            if result.was_owner(c.author, c.t):
+                who.add(None)
     result.invites = sorted((
         i for i in control
         if i.kind == "invite" and i.d["epoch"] == epoch and i.author in members
-        and not any(c.d["key"] == i.d["key"] and (c.author in (i.author, owner) or result.was_owner(c.author, c.t))
-                    for c in cancels)), key=lambda r: (r.t, r.id))
+        and not cancels.get(i.d["key"], set()) & {i.author, owner, None}), key=lambda r: (r.t, r.id))
 
     named = [r for r in control if r.kind == "host"
              and records.verify(r.d["server"], records.host_text(group, r.author), r.d["proof"])
@@ -217,7 +231,10 @@ def membership(group, control) -> Membership | None:
         entry[0] = None if limit is None or entry[0] is None else max(entry[0], limit)
         entry[1].add(r.author)
 
-    addresses = [r for r in control if r.kind == "address" and result.server_counts(r)]
+    addresses = {}
+    for r in control:
+        if r.kind == "address" and result.server_counts(r):
+            addresses.setdefault(r.author, []).append(r)
     newest = {}
     for r in named:
         if r.author in members:
@@ -226,7 +243,7 @@ def membership(group, control) -> Membership | None:
         host = latest(found)
         if not host.d["on"]:
             continue
-        moved = latest([a for a in addresses if a.author == server and a.t > host.t])
+        moved = latest([a for a in addresses.get(server, ()) if a.t > host.t])
         result.hosts.append({"id": server, "name": host.d["name"], "person": person,
                              "address": (moved or host).d["address"]})
     return result
