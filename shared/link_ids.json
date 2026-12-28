@@ -1,0 +1,474 @@
+{
+ "cases": [
+  {
+   "input": "https://www.instagram.com/p/DRWKk5JiL0h/",
+   "valid": true,
+   "content_type": "instagram",
+   "link_id": "DRWKk5JiL0h",
+   "url": "https://www.instagram.com/p/DRWKk5JiL0h/"
+  },
+  {
+   "input": "https://instagram.com/p/DRWKk5JiL0h/",
+   "valid": true,
+   "content_type": "instagram",
+   "link_id": "DRWKk5JiL0h",
+   "url": "https://instagram.com/p/DRWKk5JiL0h/"
+  },
+  {
+   "input": "https://www.instagram.com/reel/DUQD-t2DC1D/",
+   "valid": true,
+   "content_type": "instagram",
+   "link_id": "DUQD-t2DC1D",
+   "url": "https://www.instagram.com/reel/DUQD-t2DC1D/"
+  },
+  {
+   "input": "https://instagram.com/reel/DUQD-t2DC1D?igsh=abc123",
+   "valid": true,
+   "content_type": "instagram",
+   "link_id": "DUQD-t2DC1D",
+   "url": "https://instagram.com/reel/DUQD-t2DC1D?igsh=abc123"
+  },
+  {
+   "input": "https://www.instagram.com/reels/DUQD-t2DC1D/",
+   "valid": true,
+   "content_type": "instagram",
+   "link_id": "DUQD-t2DC1D",
+   "url": "https://www.instagram.com/reels/DUQD-t2DC1D/"
+  },
+  {
+   "input": "https://instagram.com/tv/DUQD-t2DC1D/",
+   "valid": true,
+   "content_type": "instagram",
+   "link_id": "DUQD-t2DC1D",
+   "url": "https://instagram.com/tv/DUQD-t2DC1D/"
+  },
+  {
+   "input": "https://www.instagr.am/p/DRWKk5JiL0h/",
+   "valid": true,
+   "content_type": "instagram",
+   "link_id": "DRWKk5JiL0h",
+   "url": "https://www.instagr.am/p/DRWKk5JiL0h/"
+  },
+  {
+   "input": "https://instagr.am/reel/DUQD-t2DC1D/",
+   "valid": true,
+   "content_type": "instagram",
+   "link_id": "DUQD-t2DC1D",
+   "url": "https://instagr.am/reel/DUQD-t2DC1D/"
+  },
+  {
+   "input": "https://www.instagram.com/username/",
+   "valid": false,
+   "content_type": "instagram",
+   "link_id": null,
+   "url": "https://www.instagram.com/username/"
+  },
+  {
+   "input": "https://instagram.com/",
+   "valid": false,
+   "content_type": "instagram",
+   "link_id": null,
+   "url": "https://instagram.com/"
+  },
+  {
+   "input": "https://www.instagram.com/explore/tags/python/",
+   "valid": false,
+   "content_type": "instagram",
+   "link_id": null,
+   "url": "https://www.instagram.com/explore/tags/python/"
+  },
+  {
+   "input": "https://www.youtube.com/watch?v=dQw4w9WgXcW",
+   "valid": true,
+   "content_type": "youtube",
+   "link_id": "YT_dQw4w9WgXcW",
+   "url": "https://www.youtube.com/watch?v=dQw4w9WgXcW"
+  },
+  {
+   "input": "https://youtube.com/watch?v=dQw4w9WgXcW&t=42s",
+   "valid": true,
+   "content_type": "youtube",
+   "link_id": "YT_dQw4w9WgXcW",
+   "url": "https://www.youtube.com/watch?v=dQw4w9WgXcW"
+  },
+  {
+   "input": "https://youtu.be/dQw4w9WgXcW",
+   "valid": true,
+   "content_type": "youtube",
+   "link_id": "YT_dQw4w9WgXcW",
+   "url": "https://www.youtube.com/watch?v=dQw4w9WgXcW"
+  },
+  {
+   "input": "https://www.youtu.be/dQw4w9WgXcW?t=10",
+   "valid": true,
+   "content_type": "youtube",
+   "link_id": "YT_dQw4w9WgXcW",
+   "url": "https://www.youtube.com/watch?v=dQw4w9WgXcW"
+  },
+  {
+   "input": "https://www.youtube.com/shorts/ab12cd34ef5",
+   "valid": true,
+   "content_type": "youtube",
+   "link_id": "YT_ab12cd34ef5",
+   "url": "https://www.youtube.com/watch?v=ab12cd34ef5"
+  },
+  {
+   "input": "https://www.youtube.com/live/dQw4w9WgXcW",
+   "valid": true,
+   "content_type": "youtube",
+   "link_id": "YT_dQw4w9WgXcW",
+   "url": "https://www.youtube.com/watch?v=dQw4w9WgXcW"
+  },
+  {
+   "input": "https://www.youtube.com/embed/dQw4w9WgXcW",
+   "valid": true,
+   "content_type": "youtube",
+   "link_id": "YT_dQw4w9WgXcW",
+   "url": "https://www.youtube.com/watch?v=dQw4w9WgXcW"
+  },
+  {
+   "input": "https://m.youtube.com/watch?v=dQw4w9WgXcW",
+   "valid": true,
+   "content_type": "youtube",
+   "link_id": "YT_dQw4w9WgXcW",
+   "url": "https://www.youtube.com/watch?v=dQw4w9WgXcW"
+  },
+  {
+   "input": "https://www.youtube-nocookie.com/embed/dQw4w9WgXcW",
+   "valid": true,
+   "content_type": "youtube",
+   "link_id": "YT_dQw4w9WgXcW",
+   "url": "https://www.youtube.com/watch?v=dQw4w9WgXcW"
+  },
+  {
+   "input": "https://youtube.com/watch?list=PL123&v=dQw4w9WgXcW",
+   "valid": true,
+   "content_type": "youtube",
+   "link_id": "YT_dQw4w9WgXcW",
+   "url": "https://www.youtube.com/watch?v=dQw4w9WgXcW"
+  },
+  {
+   "input": "https://www.youtube.com/watch?v=dQw4w9WgXcW&list=PL123&index=2",
+   "valid": true,
+   "content_type": "youtube",
+   "link_id": "YT_dQw4w9WgXcW",
+   "url": "https://www.youtube.com/watch?v=dQw4w9WgXcW"
+  },
+  {
+   "input": "https://www.youtube.com/channel/UC123",
+   "valid": true,
+   "content_type": "webpage",
+   "link_id": "WP_0e533291fa1b9d0f",
+   "url": "https://www.youtube.com/channel/UC123"
+  },
+  {
+   "input": "https://youtu.be/short",
+   "valid": true,
+   "content_type": "webpage",
+   "link_id": "WP_b7e7a3d2c0373135",
+   "url": "https://youtu.be/short"
+  },
+  {
+   "input": "https://example.com/article",
+   "valid": true,
+   "content_type": "webpage",
+   "link_id": "WP_632538290468e7a3",
+   "url": "https://example.com/article"
+  },
+  {
+   "input": "https://Example.COM/Path/Case",
+   "valid": true,
+   "content_type": "webpage",
+   "link_id": "WP_21b7bdb9b3c78d91",
+   "url": "https://Example.COM/Path/Case"
+  },
+  {
+   "input": "https://example.com/",
+   "valid": true,
+   "content_type": "webpage",
+   "link_id": "WP_0f115db062b7c0dd",
+   "url": "https://example.com/"
+  },
+  {
+   "input": "https://example.com/article/",
+   "valid": true,
+   "content_type": "webpage",
+   "link_id": "WP_1627d88ce8afd84b",
+   "url": "https://example.com/article/"
+  },
+  {
+   "input": "https://example.com/search?q=python&page=2",
+   "valid": true,
+   "content_type": "webpage",
+   "link_id": "WP_48cf2663fb7b93b1",
+   "url": "https://example.com/search?q=python&page=2"
+  },
+  {
+   "input": "https://example.com/article#section-3",
+   "valid": true,
+   "content_type": "webpage",
+   "link_id": "WP_14181ba1e3bf31fd",
+   "url": "https://example.com/article#section-3"
+  },
+  {
+   "input": "https://example.com:8443/page",
+   "valid": true,
+   "content_type": "webpage",
+   "link_id": "WP_bcddf77cc0159292",
+   "url": "https://example.com:8443/page"
+  },
+  {
+   "input": "http://example.com/legacy",
+   "valid": true,
+   "content_type": "webpage",
+   "link_id": "WP_139a5db2694edf21",
+   "url": "http://example.com/legacy"
+  },
+  {
+   "input": "https://example.com/caf%C3%A9",
+   "valid": true,
+   "content_type": "webpage",
+   "link_id": "WP_d111192409cd9af1",
+   "url": "https://example.com/caf%C3%A9"
+  },
+  {
+   "input": "https://example.com/café",
+   "valid": true,
+   "content_type": "webpage",
+   "link_id": "WP_b65dae36fa32fd0d",
+   "url": "https://example.com/café"
+  },
+  {
+   "input": "https://example.com/日本",
+   "valid": true,
+   "content_type": "webpage",
+   "link_id": "WP_daed362c3f0936af",
+   "url": "https://example.com/日本"
+  },
+  {
+   "input": "https://example.com/hello%20world",
+   "valid": true,
+   "content_type": "webpage",
+   "link_id": "WP_4953a670250f6378",
+   "url": "https://example.com/hello%20world"
+  },
+  {
+   "input": "https://example.com/🎉/party",
+   "valid": true,
+   "content_type": "webpage",
+   "link_id": "WP_41559667861715d1",
+   "url": "https://example.com/🎉/party"
+  },
+  {
+   "input": "https://bücher.example/path",
+   "valid": true,
+   "content_type": "webpage",
+   "link_id": "WP_2a8f4ddea225e802",
+   "url": "https://bücher.example/path"
+  },
+  {
+   "input": "https://example.com/a+b/c",
+   "valid": true,
+   "content_type": "webpage",
+   "link_id": "WP_0354f891edf7d8d9",
+   "url": "https://example.com/a+b/c"
+  },
+  {
+   "input": "https://example.com/a;b=c?x=1",
+   "valid": true,
+   "content_type": "webpage",
+   "link_id": "WP_8e8585e56a02559c",
+   "url": "https://example.com/a;b=c?x=1"
+  },
+  {
+   "input": "https://example.com/path;param",
+   "valid": true,
+   "content_type": "webpage",
+   "link_id": "WP_53ca9d2ee1b4717e",
+   "url": "https://example.com/path;param"
+  },
+  {
+   "input": "https://example.com/a%2Fb?x=%20",
+   "valid": true,
+   "content_type": "webpage",
+   "link_id": "WP_811b3020e4d41f8f",
+   "url": "https://example.com/a%2Fb?x=%20"
+  },
+  {
+   "input": "https://example.com/?utm_source=x",
+   "valid": true,
+   "content_type": "webpage",
+   "link_id": "WP_9ee1b01ed748da37",
+   "url": "https://example.com/?utm_source=x"
+  },
+  {
+   "input": "https://sub.domain.example.co.uk/page",
+   "valid": true,
+   "content_type": "webpage",
+   "link_id": "WP_d3b4a204f847ba05",
+   "url": "https://sub.domain.example.co.uk/page"
+  },
+  {
+   "input": "Title https://example.com/x.",
+   "valid": true,
+   "content_type": "webpage",
+   "link_id": "WP_54cef8f42f3f31ad",
+   "url": "https://example.com/x"
+  },
+  {
+   "input": "Read this: https://example.com/x, then come back",
+   "valid": true,
+   "content_type": "webpage",
+   "link_id": "WP_54cef8f42f3f31ad",
+   "url": "https://example.com/x"
+  },
+  {
+   "input": "https://example.com/a and https://example.com/b",
+   "valid": true,
+   "content_type": "webpage",
+   "link_id": "WP_801cf69af75cf853",
+   "url": "https://example.com/a and https://example.com/b"
+  },
+  {
+   "input": "Check it out (https://example.com/x)",
+   "valid": true,
+   "content_type": "webpage",
+   "link_id": "WP_54cef8f42f3f31ad",
+   "url": "https://example.com/x"
+  },
+  {
+   "input": "https://example.com/x);",
+   "valid": true,
+   "content_type": "webpage",
+   "link_id": "WP_e10a7369b903ac6e",
+   "url": "https://example.com/x);"
+  },
+  {
+   "input": "  https://example.com/spaces  ",
+   "valid": true,
+   "content_type": "webpage",
+   "link_id": "WP_d06f11439efd9077",
+   "url": "https://example.com/spaces"
+  },
+  {
+   "input": "\n\thttps://example.com/newlines\n",
+   "valid": true,
+   "content_type": "webpage",
+   "link_id": "WP_0171761cf413f463",
+   "url": "https://example.com/newlines"
+  },
+  {
+   "input": "  https://www.youtube.com/watch?v=dQw4w9WgXcW  ",
+   "valid": true,
+   "content_type": "youtube",
+   "link_id": "YT_dQw4w9WgXcW",
+   "url": "https://www.youtube.com/watch?v=dQw4w9WgXcW"
+  },
+  {
+   "input": "",
+   "valid": false,
+   "content_type": "webpage",
+   "link_id": null,
+   "url": ""
+  },
+  {
+   "input": "plain words only",
+   "valid": false,
+   "content_type": "webpage",
+   "link_id": null,
+   "url": "plain words only"
+  },
+  {
+   "input": "ftp://example.com/resource",
+   "valid": false,
+   "content_type": "webpage",
+   "link_id": null,
+   "url": "ftp://example.com/resource"
+  },
+  {
+   "input": "javascript:alert(1)",
+   "valid": false,
+   "content_type": "webpage",
+   "link_id": null,
+   "url": "javascript:alert(1)"
+  },
+  {
+   "input": "mailto:someone@example.com",
+   "valid": false,
+   "content_type": "webpage",
+   "link_id": null,
+   "url": "mailto:someone@example.com"
+  },
+  {
+   "input": "https://",
+   "valid": false,
+   "content_type": "webpage",
+   "link_id": null,
+   "url": "https://"
+  },
+  {
+   "input": "http://localhost/",
+   "valid": false,
+   "content_type": "webpage",
+   "link_id": null,
+   "url": "http://localhost/",
+   "private": true
+  },
+  {
+   "input": "http://127.0.0.1:5000/",
+   "valid": false,
+   "content_type": "webpage",
+   "link_id": null,
+   "url": "http://127.0.0.1:5000/",
+   "private": true
+  },
+  {
+   "input": "http://192.168.1.1/",
+   "valid": false,
+   "content_type": "webpage",
+   "link_id": null,
+   "url": "http://192.168.1.1/",
+   "private": true
+  },
+  {
+   "input": "http://10.0.0.5/admin",
+   "valid": false,
+   "content_type": "webpage",
+   "link_id": null,
+   "url": "http://10.0.0.5/admin",
+   "private": true
+  },
+  {
+   "input": "http://[::1]/",
+   "valid": false,
+   "content_type": "webpage",
+   "link_id": null,
+   "url": "http://[::1]/",
+   "private": true
+  },
+  {
+   "input": "http://2130706433/",
+   "valid": false,
+   "content_type": "webpage",
+   "link_id": null,
+   "url": "http://2130706433/",
+   "private": true
+  },
+  {
+   "input": "http://example.com@127.0.0.1/",
+   "valid": false,
+   "content_type": "webpage",
+   "link_id": null,
+   "url": "http://example.com@127.0.0.1/",
+   "private": true
+  },
+  {
+   "input": "http://printer.local/",
+   "valid": false,
+   "content_type": "webpage",
+   "link_id": null,
+   "url": "http://printer.local/",
+   "private": true
+  }
+ ]
+}
