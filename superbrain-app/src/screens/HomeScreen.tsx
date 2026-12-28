@@ -28,6 +28,7 @@ import apiService from '../services/api';
 import postsCache from '../services/postsCache';
 import localDb from '../services/localDb';
 import syncService from '../services/syncService';
+import outboxBridge from '../services/outboxBridge';
 import { collectionsService } from '../services/collections';
 import {
   scheduleAllWatchLaterNotifications,
@@ -129,14 +130,30 @@ const HomeScreen = () => {
     return unsubscribe;
   }, [navigation, isInitialized]);
 
-  // Returning to the app doesn't fire focus; resend links still queued
+  // Returning to the app doesn't fire focus; sync native outbox and resend queued links
   useEffect(() => {
-    const sub = AppState.addEventListener('change', state => {
-      if (state === 'active' && postsCache.hasPendingAnalyses()) {
+    const unsubOutbox = outboxBridge.subscribe(event => {
+      if (event.postsChanged) {
+        localDb.getAllPosts().then(fresh => {
+          setPosts(fresh);
+        }).catch(() => {});
+      }
+      if (event.needsServerSync) {
         loadPostsRef.current?.(false);
       }
     });
-    return () => sub.remove();
+    const sub = AppState.addEventListener('change', state => {
+      if (state === 'active') {
+        outboxBridge.syncFromNative().catch(() => {});
+        if (postsCache.hasPendingAnalyses()) {
+          loadPostsRef.current?.(false);
+        }
+      }
+    });
+    return () => {
+      unsubOutbox();
+      sub.remove();
+    };
   }, []);
 
   const checkFirstLaunch = async (): Promise<boolean> => {
@@ -390,7 +407,12 @@ const HomeScreen = () => {
         // Taxonomy-aware servers: always continue so migrations reach the device.
         // Defer the taxonomy check until after we confirm connectivity (below)
         // to avoid a 404 round-trip on upstream servers that lack GET /taxonomy.
-        if (!forceRefresh && analyzingShortcodes.length === 0 && !postsCache.hasPendingAnalyses()) {
+        if (
+          !forceRefresh &&
+          analyzingShortcodes.length === 0 &&
+          !postsCache.hasPendingAnalyses() &&
+          outboxBridge.getActiveShortcodes().size === 0
+        ) {
           const isOnlineForGate = await apiService.testConnection().catch(() => false);
           if (!isOnlineForGate) {
             return;
@@ -422,7 +444,7 @@ const HomeScreen = () => {
         // (see syncService); without it this matches upstream delta-only sync.
         const taxonomy = await resolveTaxonomy();
         const dataChanged = await syncService.syncIfNeeded(forceRefresh, taxonomy);
-        await postsCache.failAbandonedAnalyses();
+        await postsCache.failAbandonedAnalyses(outboxBridge.getActiveShortcodes());
 
         // If sync brought new data, re-read from local DB and update UI
         if (dataChanged || forceRefresh) {

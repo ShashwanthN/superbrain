@@ -16,11 +16,17 @@ import { Post } from '../types';
 import {
   Group,
   GroupMember,
+  GroupPost,
+  GroupPostContentType,
+  GroupPostRecord,
+  GroupPostStatus,
   GroupRequest,
   HubGroupRecord,
   HubRequestRecord,
   Person,
+  PostSharer,
 } from './hubTypes';
+import type { ChangesPlan } from './groupLogic';
 
 const DB_NAME = 'superbrain_local.db';
 
@@ -34,6 +40,15 @@ async function getDb(): Promise<SQLite.SQLiteDatabase> {
   await _db.execAsync('PRAGMA journal_mode = WAL;');
   await createTables(_db);
   return _db;
+}
+
+let lastTransaction: Promise<unknown> = Promise.resolve();
+
+/** One at a time: every caller shares one connection, and SQLite can't nest transactions. */
+function inTransaction(db: SQLite.SQLiteDatabase, work: () => Promise<void>): Promise<void> {
+  const run = lastTransaction.then(() => db.withTransactionAsync(work));
+  lastTransaction = run.catch(() => {});
+  return run;
 }
 
 async function createTables(db: SQLite.SQLiteDatabase): Promise<void> {
@@ -98,8 +113,36 @@ async function createTables(db: SQLite.SQLiteDatabase): Promise<void> {
       PRIMARY KEY (hub_origin, request_id)
     );
 
+    CREATE TABLE IF NOT EXISTS hub_group_posts (
+      hub_origin    TEXT NOT NULL,
+      group_id      TEXT NOT NULL,
+      post_id       TEXT NOT NULL,
+      link_id       TEXT NOT NULL,
+      url           TEXT NOT NULL,
+      title         TEXT,
+      summary       TEXT,
+      tags_json     TEXT NOT NULL DEFAULT '[]',
+      category      TEXT,
+      content_type  TEXT NOT NULL DEFAULT 'webpage',
+      thumbnail_url TEXT,
+      status        TEXT NOT NULL DEFAULT 'waiting',
+      analysed_by   TEXT,
+      sharers_json  TEXT NOT NULL DEFAULT '[]',
+      created_at    TEXT NOT NULL,
+      updated_at    TEXT NOT NULL,
+      PRIMARY KEY (hub_origin, group_id, post_id)
+    );
+
+    CREATE TABLE IF NOT EXISTS hub_group_cursors (
+      hub_origin TEXT NOT NULL,
+      group_id   TEXT NOT NULL,
+      cursor     INTEGER NOT NULL DEFAULT 0,
+      PRIMARY KEY (hub_origin, group_id)
+    );
+
     CREATE INDEX IF NOT EXISTS idx_hub_groups_origin ON hub_groups(hub_origin);
     CREATE INDEX IF NOT EXISTS idx_hub_requests_dir  ON hub_requests(direction);
+    CREATE INDEX IF NOT EXISTS idx_hub_group_posts_group ON hub_group_posts(hub_origin, group_id, created_at DESC);
   `);
 }
 
@@ -139,7 +182,7 @@ async function upsertPosts(posts: Post[]): Promise<void> {
   if (posts.length === 0) return;
   const db = await getDb();
   // Use a single transaction for performance
-  await db.withTransactionAsync(async () => {
+  await inTransaction(db, async () => {
     for (const p of posts) {
       const tagsJson = Array.isArray(p.tags) ? JSON.stringify(p.tags) : (p.tags || '[]');
       await db.runAsync(
@@ -212,7 +255,7 @@ async function deletePost(shortcode: string): Promise<void> {
 async function deletePosts(shortcodes: string[]): Promise<void> {
   if (shortcodes.length === 0) return;
   const db = await getDb();
-  await db.withTransactionAsync(async () => {
+  await inTransaction(db, async () => {
     for (const sc of shortcodes) {
       await db.runAsync('DELETE FROM posts WHERE shortcode = ?', [sc]);
     }
@@ -318,7 +361,7 @@ async function upsertHubGroups(hubOrigin: string, groups: Group[]): Promise<void
   if (groups.length === 0) return;
   const db = await getDb();
   const now = new Date().toISOString();
-  await db.withTransactionAsync(async () => {
+  await inTransaction(db, async () => {
     for (const g of groups) {
       await db.runAsync(
         `INSERT OR REPLACE INTO hub_groups
@@ -344,10 +387,12 @@ async function upsertHubGroups(hubOrigin: string, groups: Group[]): Promise<void
 async function replaceHubGroups(hubOrigin: string, groups: Group[]): Promise<void> {
   const db = await getDb();
   const now = new Date().toISOString();
-  await db.withTransactionAsync(async () => {
+  await inTransaction(db, async () => {
     if (groups.length === 0) {
       await db.runAsync('DELETE FROM hub_groups WHERE hub_origin = ?', [hubOrigin]);
       await db.runAsync('DELETE FROM hub_group_members WHERE hub_origin = ?', [hubOrigin]);
+      await db.runAsync('DELETE FROM hub_group_posts WHERE hub_origin = ?', [hubOrigin]);
+      await db.runAsync('DELETE FROM hub_group_cursors WHERE hub_origin = ?', [hubOrigin]);
       return;
     }
     const ids = new Set(groups.map(g => g.id));
@@ -363,6 +408,14 @@ async function replaceHubGroups(hubOrigin: string, groups: Group[]): Promise<voi
         );
         await db.runAsync(
           'DELETE FROM hub_group_members WHERE hub_origin = ? AND group_id = ?',
+          [hubOrigin, row.group_id],
+        );
+        await db.runAsync(
+          'DELETE FROM hub_group_posts WHERE hub_origin = ? AND group_id = ?',
+          [hubOrigin, row.group_id],
+        );
+        await db.runAsync(
+          'DELETE FROM hub_group_cursors WHERE hub_origin = ? AND group_id = ?',
           [hubOrigin, row.group_id],
         );
       }
@@ -412,13 +465,21 @@ async function getHubGroup(hubOrigin: string, groupId: string): Promise<HubGroup
 
 async function deleteHubGroup(hubOrigin: string, groupId: string): Promise<void> {
   const db = await getDb();
-  await db.withTransactionAsync(async () => {
+  await inTransaction(db, async () => {
     await db.runAsync(
       'DELETE FROM hub_groups WHERE hub_origin = ? AND group_id = ?',
       [hubOrigin, groupId],
     );
     await db.runAsync(
       'DELETE FROM hub_group_members WHERE hub_origin = ? AND group_id = ?',
+      [hubOrigin, groupId],
+    );
+    await db.runAsync(
+      'DELETE FROM hub_group_posts WHERE hub_origin = ? AND group_id = ?',
+      [hubOrigin, groupId],
+    );
+    await db.runAsync(
+      'DELETE FROM hub_group_cursors WHERE hub_origin = ? AND group_id = ?',
       [hubOrigin, groupId],
     );
   });
@@ -430,7 +491,7 @@ async function replaceHubGroupMembers(
   members: GroupMember[],
 ): Promise<void> {
   const db = await getDb();
-  await db.withTransactionAsync(async () => {
+  await inTransaction(db, async () => {
     await db.runAsync(
       'DELETE FROM hub_group_members WHERE hub_origin = ? AND group_id = ?',
       [hubOrigin, groupId],
@@ -481,7 +542,7 @@ async function replaceHubRequests(
   sent: GroupRequest[],
 ): Promise<void> {
   const db = await getDb();
-  await db.withTransactionAsync(async () => {
+  await inTransaction(db, async () => {
     await db.runAsync('DELETE FROM hub_requests WHERE hub_origin = ?', [hubOrigin]);
     for (const r of incoming) {
       await db.runAsync(
@@ -544,10 +605,221 @@ async function getIncomingRequestCount(hubOrigin?: string): Promise<number> {
 /** Clear all locally cached rows belonging to one hub (used on sign-out). */
 async function clearHubData(hubOrigin: string): Promise<void> {
   const db = await getDb();
-  await db.withTransactionAsync(async () => {
+  await inTransaction(db, async () => {
     await db.runAsync('DELETE FROM hub_groups WHERE hub_origin = ?', [hubOrigin]);
     await db.runAsync('DELETE FROM hub_group_members WHERE hub_origin = ?', [hubOrigin]);
+    await db.runAsync('DELETE FROM hub_group_posts WHERE hub_origin = ?', [hubOrigin]);
+    await db.runAsync('DELETE FROM hub_group_cursors WHERE hub_origin = ?', [hubOrigin]);
     await db.runAsync('DELETE FROM hub_requests WHERE hub_origin = ?', [hubOrigin]);
+  });
+}
+
+// ─── Hub group posts & cursors ─────────────────────────────────────
+
+function rowToHubGroupPost(row: any): GroupPostRecord {
+  let tags: string[] = [];
+  let sharers: PostSharer[] = [];
+  try {
+    const parsedTags = JSON.parse(row.tags_json || '[]');
+    if (Array.isArray(parsedTags)) tags = parsedTags;
+  } catch {
+    tags = [];
+  }
+  try {
+    const parsedSharers = JSON.parse(row.sharers_json || '[]');
+    if (Array.isArray(parsedSharers)) sharers = parsedSharers;
+  } catch {
+    sharers = [];
+  }
+  const status: GroupPostStatus =
+    row.status === 'ready' || row.status === 'failed' ? row.status : 'waiting';
+  const contentType: GroupPostContentType =
+    row.content_type === 'instagram' || row.content_type === 'youtube'
+      ? row.content_type
+      : 'webpage';
+  return {
+    hub_origin: row.hub_origin,
+    id: row.post_id,
+    group_id: row.group_id,
+    link_id: row.link_id,
+    url: row.url,
+    title: row.title ?? null,
+    summary: row.summary ?? null,
+    tags,
+    category: row.category ?? null,
+    content_type: contentType,
+    thumbnail_url: row.thumbnail_url ?? null,
+    status,
+    analysed_by: row.analysed_by ?? null,
+    sharers,
+    created_at: row.created_at,
+    updated_at: row.updated_at,
+  };
+}
+
+async function getHubGroupCursors(hubOrigin: string): Promise<Record<string, number>> {
+  const db = await getDb();
+  const rows = await db.getAllAsync<{ group_id: string; cursor: number }>(
+    'SELECT group_id, cursor FROM hub_group_cursors WHERE hub_origin = ?',
+    [hubOrigin],
+  );
+  const out: Record<string, number> = {};
+  for (const row of rows) {
+    if (typeof row.cursor === 'number' && Number.isFinite(row.cursor)) {
+      out[row.group_id] = row.cursor;
+    }
+  }
+  return out;
+}
+
+async function getHubGroupPosts(hubOrigin: string, groupId: string): Promise<GroupPostRecord[]> {
+  const db = await getDb();
+  const rows = await db.getAllAsync<any>(
+    `SELECT * FROM hub_group_posts
+     WHERE hub_origin = ? AND group_id = ?
+     ORDER BY created_at DESC, updated_at DESC`,
+    [hubOrigin, groupId],
+  );
+  return rows.map(rowToHubGroupPost);
+}
+
+async function upsertHubGroupPost(hubOrigin: string, p: GroupPost): Promise<void> {
+  const db = await getDb();
+  await db.runAsync(
+    `INSERT OR REPLACE INTO hub_group_posts
+      (hub_origin, group_id, post_id, link_id, url, title, summary, tags_json,
+       category, content_type, thumbnail_url, status, analysed_by, sharers_json,
+       created_at, updated_at)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+    [
+      hubOrigin,
+      p.group_id,
+      p.id,
+      p.link_id,
+      p.url,
+      p.title ?? null,
+      p.summary ?? null,
+      JSON.stringify(Array.isArray(p.tags) ? p.tags : []),
+      p.category ?? null,
+      p.content_type || 'webpage',
+      p.thumbnail_url ?? null,
+      p.status || 'waiting',
+      p.analysed_by ?? null,
+      JSON.stringify(Array.isArray(p.sharers) ? p.sharers : []),
+      p.created_at,
+      p.updated_at,
+    ],
+  );
+}
+
+async function deleteHubGroupPost(hubOrigin: string, groupId: string, postId: string): Promise<void> {
+  const db = await getDb();
+  await db.runAsync(
+    'DELETE FROM hub_group_posts WHERE hub_origin = ? AND group_id = ? AND post_id = ?',
+    [hubOrigin, groupId, postId],
+  );
+}
+
+/**
+ * Apply one POST /changes page atomically: groups, dropped groups, resets,
+ * post upserts, deletions, and cursors in a single SQLite transaction.
+ */
+async function applyHubChangesPage(hubOrigin: string, plan: ChangesPlan): Promise<void> {
+  const db = await getDb();
+  const now = new Date().toISOString();
+  await inTransaction(db, async () => {
+    for (const g of plan.groups) {
+      await db.runAsync(
+        `INSERT OR REPLACE INTO hub_groups
+          (hub_origin, group_id, name, photo_url, role, member_count, owner_json, created_at, updated_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+        [
+          hubOrigin,
+          g.id,
+          g.name,
+          g.photo_url ?? null,
+          g.role,
+          g.member_count,
+          JSON.stringify(g.owner),
+          g.created_at,
+          now,
+        ],
+      );
+    }
+
+    for (const groupId of plan.droppedGroupIds) {
+      await db.runAsync(
+        'DELETE FROM hub_groups WHERE hub_origin = ? AND group_id = ?',
+        [hubOrigin, groupId],
+      );
+      await db.runAsync(
+        'DELETE FROM hub_group_members WHERE hub_origin = ? AND group_id = ?',
+        [hubOrigin, groupId],
+      );
+      await db.runAsync(
+        'DELETE FROM hub_group_posts WHERE hub_origin = ? AND group_id = ?',
+        [hubOrigin, groupId],
+      );
+      await db.runAsync(
+        'DELETE FROM hub_group_cursors WHERE hub_origin = ? AND group_id = ?',
+        [hubOrigin, groupId],
+      );
+    }
+
+    for (const groupId of plan.resetGroupIds) {
+      await db.runAsync(
+        'DELETE FROM hub_group_posts WHERE hub_origin = ? AND group_id = ?',
+        [hubOrigin, groupId],
+      );
+      await db.runAsync(
+        'DELETE FROM hub_group_cursors WHERE hub_origin = ? AND group_id = ?',
+        [hubOrigin, groupId],
+      );
+    }
+
+    for (const p of plan.postsToUpsert) {
+      await db.runAsync(
+        `INSERT OR REPLACE INTO hub_group_posts
+          (hub_origin, group_id, post_id, link_id, url, title, summary, tags_json,
+           category, content_type, thumbnail_url, status, analysed_by, sharers_json,
+           created_at, updated_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+        [
+          hubOrigin,
+          p.group_id,
+          p.id,
+          p.link_id,
+          p.url,
+          p.title ?? null,
+          p.summary ?? null,
+          JSON.stringify(Array.isArray(p.tags) ? p.tags : []),
+          p.category ?? null,
+          p.content_type || 'webpage',
+          p.thumbnail_url ?? null,
+          p.status || 'waiting',
+          p.analysed_by ?? null,
+          JSON.stringify(Array.isArray(p.sharers) ? p.sharers : []),
+          p.created_at,
+          p.updated_at,
+        ],
+      );
+    }
+
+    for (const d of plan.postsToDelete) {
+      await db.runAsync(
+        'DELETE FROM hub_group_posts WHERE hub_origin = ? AND group_id = ? AND post_id = ?',
+        [hubOrigin, d.group_id, d.post_id],
+      );
+    }
+
+    await db.runAsync('DELETE FROM hub_group_cursors WHERE hub_origin = ?', [hubOrigin]);
+    for (const [groupId, cursor] of Object.entries(plan.nextCursors)) {
+      await db.runAsync(
+        `INSERT OR REPLACE INTO hub_group_cursors (hub_origin, group_id, cursor)
+         VALUES (?, ?, ?)`,
+        [hubOrigin, groupId, cursor],
+      );
+    }
   });
 }
 
@@ -591,6 +863,11 @@ const localDb = {
   replaceHubRequests,
   getHubRequests,
   getIncomingRequestCount,
+  getHubGroupCursors,
+  getHubGroupPosts,
+  upsertHubGroupPost,
+  deleteHubGroupPost,
+  applyHubChangesPage,
   clearHubData,
   clearAll,
   isEmpty,

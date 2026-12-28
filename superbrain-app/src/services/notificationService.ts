@@ -177,6 +177,30 @@ export async function requestNotificationPermissionAfterOnboarding(): Promise<bo
   return requestNotificationPermission();
 }
 
+const GROUP_NOTIF_ASKED_KEY = '@superbrain_group_notif_asked_v1';
+
+/**
+ * Ask for notification permission the first time a group is joined or created.
+ * Never prompts earlier than that, and asks at most once.
+ */
+export async function requestGroupNotificationPermissionOnce(): Promise<boolean> {
+  try {
+    const alreadyAsked = await AsyncStorage.getItem(GROUP_NOTIF_ASKED_KEY);
+    if (alreadyAsked === '1') {
+      const { status } = await Notifications.getPermissionsAsync();
+      return status === 'granted';
+    }
+    await AsyncStorage.setItem(GROUP_NOTIF_ASKED_KEY, '1');
+    const { status: existing } = await Notifications.getPermissionsAsync();
+    if (existing === 'granted') return true;
+    const { status } = await Notifications.requestPermissionsAsync();
+    return status === 'granted';
+  } catch (e) {
+    console.warn('[Notifications] requestGroupNotificationPermissionOnce error:', e);
+    return false;
+  }
+}
+
 // ─────────────────────────────────────────────
 // Schedule daily notification(s) for ONE post
 // ─────────────────────────────────────────────

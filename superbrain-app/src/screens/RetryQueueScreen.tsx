@@ -21,6 +21,7 @@ import { RetryQueueItem, Post } from '../types';
 import { colors } from '../theme/colors';
 import postsCache from '../services/postsCache';
 import apiService from '../services/api';
+import * as nativeOutbox from '../services/nativeOutbox';
 import CustomToast from '../components/CustomToast';
 
 type Props = NativeStackScreenProps<RootStackParamList, 'RetryQueue'>;
@@ -137,8 +138,12 @@ const RetryQueueScreen = ({ navigation }: Props) => {
     // and starts the 3-second watcher automatically.
     navigation.navigate('Home');
 
-    // Fire re-analysis in background (fire-and-forget after navigate)
-    postsCache.sendPendingAnalysis(fp.shortcode, true).finally(() => {
+    // Straight to the server, which already has the link and is only told to do it now.
+    // The outbox is for links the server may not have, and can't force a new analysis.
+    const send = nativeOutbox.isAvailable
+      ? apiService.submitForAnalysis(fp.url, true)
+      : postsCache.sendPendingAnalysis(fp.shortcode, true);
+    Promise.resolve(send).catch(() => {}).finally(() => {
       setReanalyzingPosts(prev => {
         const s = new Set(prev);
         s.delete(fp.shortcode);

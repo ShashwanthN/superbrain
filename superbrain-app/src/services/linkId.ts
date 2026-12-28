@@ -182,7 +182,7 @@ export function sharedTextFromDeepLink(deepLink: string): string | null {
 
 // ─── UTF-8 and SHA-256 ─────────────────────────────────────────────
 
-function utf8Bytes(s: string): number[] {
+export function utf8Bytes(s: string): number[] {
   const bytes: number[] = [];
   for (const char of s) {
     let c = char.codePointAt(0)!;
@@ -218,7 +218,7 @@ const K = [
 
 const rotr = (x: number, n: number) => (x >>> n) | (x << (32 - n));
 
-function sha256Hex(message: number[]): string {
+export function sha256Hex(message: number[]): string {
   const data = [...message, 0x80];
   while (data.length % 64 !== 56) data.push(0);
   const bits = message.length * 8;

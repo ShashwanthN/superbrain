@@ -21,6 +21,8 @@ import { FailedPost, Post } from '../types';
 import { colors } from '../theme/colors';
 import postsCache from '../services/postsCache';
 import apiService from '../services/api';
+import outboxBridge from '../services/outboxBridge';
+import * as nativeOutbox from '../services/nativeOutbox';
 import CustomToast from '../components/CustomToast';
 
 type Props = NativeStackScreenProps<RootStackParamList, 'FailedAnalysis'>;
@@ -138,14 +140,40 @@ const FailedAnalysisScreen = ({ navigation }: Props) => {
     // and starts the 3-second watcher automatically.
     navigation.navigate('Home');
 
-    // Fire re-analysis in background (fire-and-forget after navigate)
-    postsCache.sendPendingAnalysis(fp.shortcode, true).finally(() => {
-      setReanalyzingPosts(prev => {
-        const s = new Set(prev);
-        s.delete(fp.shortcode);
-        return s;
+    // Fire re-analysis in background via native outbox on Android, else legacy JS sender
+    if (nativeOutbox.isAvailable) {
+      outboxBridge
+        .enqueueSave({
+          url: fp.url,
+          shortcode: fp.shortcode,
+          title: fp.title || undefined,
+          thumbnailUrl: fp.thumbnail_url,
+          contentType:
+            fp.content_type === 'instagram' ||
+            fp.content_type === 'youtube' ||
+            fp.content_type === 'webpage'
+              ? fp.content_type
+              : undefined,
+          personal: true,
+          hadBefore: false,
+          hubs: [],
+        })
+        .finally(() => {
+          setReanalyzingPosts(prev => {
+            const s = new Set(prev);
+            s.delete(fp.shortcode);
+            return s;
+          });
+        });
+    } else {
+      postsCache.sendPendingAnalysis(fp.shortcode, true).finally(() => {
+        setReanalyzingPosts(prev => {
+          const s = new Set(prev);
+          s.delete(fp.shortcode);
+          return s;
+        });
       });
-    });
+    }
   };
 
   const handleView = async (fp: FailedPost) => {

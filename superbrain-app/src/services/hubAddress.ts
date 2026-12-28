@@ -16,10 +16,14 @@ export type ParsedDeepLink =
   | { type: 'share'; url: string | null }
   | { type: 'invite'; hubOrigin: string; code: string }
   | { type: 'invite_invalid'; reason: string }
+  | { type: 'group'; hubOrigin: string; groupId: string }
+  | { type: 'group_invalid'; reason: string }
+  | { type: 'requests' }
   | { type: 'other' };
 
 const IPV4_RE = /^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/;
 const INVITE_CODE_RE = /^[A-Za-z0-9_-]{1,128}$/;
+const GROUP_ID_RE = /^[A-Za-z0-9_-]{1,128}$/;
 
 function parseIpv4(host: string): number[] | null {
   const match = host.match(IPV4_RE);
@@ -215,36 +219,46 @@ export function parseInviteLink(raw: string): ParsedInviteLink | null {
   return null;
 }
 
+function matchSuperbrainRoute(raw: string, routeName: string): URL | null {
+  try {
+    const parsed = new URL((raw || '').trim());
+    if (parsed.protocol !== 'superbrain:') return null;
+    const isHostMatch =
+      parsed.hostname.toLowerCase() === routeName && (parsed.pathname === '' || parsed.pathname === '/');
+    const isPathMatch =
+      parsed.hostname === '' && new RegExp(`^/${routeName}/?$`, 'i').test(parsed.pathname);
+    return isHostMatch || isPathMatch ? parsed : null;
+  } catch {
+    return null;
+  }
+}
+
 /**
  * Exact match for superbrain://share (never substring matching).
  */
 export function isShareDeepLink(raw: string): boolean {
-  try {
-    const parsed = new URL((raw || '').trim());
-    if (parsed.protocol !== 'superbrain:') return false;
-    const isHostShare =
-      parsed.hostname.toLowerCase() === 'share' && (parsed.pathname === '' || parsed.pathname === '/');
-    const isPathShare = parsed.hostname === '' && /^\/share\/?$/i.test(parsed.pathname);
-    return isHostShare || isPathShare;
-  } catch {
-    return false;
-  }
+  return matchSuperbrainRoute(raw, 'share') !== null;
 }
 
 /**
  * Exact match for superbrain://invite (never substring matching).
  */
 export function isInviteDeepLink(raw: string): boolean {
-  try {
-    const parsed = new URL((raw || '').trim());
-    if (parsed.protocol !== 'superbrain:') return false;
-    const isHostInvite =
-      parsed.hostname.toLowerCase() === 'invite' && (parsed.pathname === '' || parsed.pathname === '/');
-    const isPathInvite = parsed.hostname === '' && /^\/invite\/?$/i.test(parsed.pathname);
-    return isHostInvite || isPathInvite;
-  } catch {
-    return false;
-  }
+  return matchSuperbrainRoute(raw, 'invite') !== null;
+}
+
+/**
+ * Exact match for superbrain://group (never substring matching).
+ */
+export function isGroupDeepLink(raw: string): boolean {
+  return matchSuperbrainRoute(raw, 'group') !== null;
+}
+
+/**
+ * Exact match for superbrain://requests (never substring matching).
+ */
+export function isRequestsDeepLink(raw: string): boolean {
+  return matchSuperbrainRoute(raw, 'requests') !== null;
 }
 
 function percentDecodeOnce(value: string): string {
@@ -291,6 +305,24 @@ export function parseDeepLink(raw: string): ParsedDeepLink {
 
   if (isShareDeepLink(trimmed)) {
     return { type: 'share', url: extractShareUrlParam(trimmed) };
+  }
+
+  const groupUrl = matchSuperbrainRoute(trimmed, 'group');
+  if (groupUrl) {
+    const hubParam = groupUrl.searchParams.get('hub');
+    const idParam = groupUrl.searchParams.get('id');
+    if (!hubParam || !idParam || !GROUP_ID_RE.test(idParam)) {
+      return { type: 'group_invalid', reason: 'This group link is missing a valid hub address or group ID.' };
+    }
+    const normalized = normalizeHubOrigin(hubParam);
+    if ('error' in normalized) {
+      return { type: 'group_invalid', reason: normalized.error };
+    }
+    return { type: 'group', hubOrigin: normalized.origin, groupId: idParam };
+  }
+
+  if (isRequestsDeepLink(trimmed)) {
+    return { type: 'requests' };
   }
 
   // Direct https://<hub>/i/<code> deep link (if ever opened into the app)

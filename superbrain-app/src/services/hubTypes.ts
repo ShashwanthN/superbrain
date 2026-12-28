@@ -150,6 +150,7 @@ export type HubErrorCode =
   | 'owner_must_hand_over'
   | 'group_full'
   | 'too_many_groups'
+  | 'too_many_servers'
   | 'already_member'
   | 'invite_invalid'
   | 'removed_from_group'
@@ -160,6 +161,111 @@ export type HubErrorCode =
   | 'bad_redirect'
   | 'invalid_response'
   | 'http_error';
+
+// ── Sharing, group feed, changes, and servers ────────────────────────
+
+export type GroupPostStatus = 'waiting' | 'ready' | 'failed';
+export type GroupPostContentType = 'instagram' | 'youtube' | 'webpage';
+
+export interface PostSharer {
+  person: Person;
+  shared_at: string;
+}
+
+export interface GroupPost {
+  id: string;
+  group_id: string;
+  link_id: string;
+  url: string;
+  title: string | null;
+  summary: string | null;
+  tags: string[];
+  category: string | null;
+  content_type: GroupPostContentType;
+  thumbnail_url: string | null;
+  status: GroupPostStatus;
+  analysed_by: string | null;
+  sharers: PostSharer[];
+  created_at: string;
+  updated_at: string;
+}
+
+export interface GroupPostRecord extends GroupPost {
+  hub_origin: string;
+}
+
+export interface ShareResult {
+  posts: GroupPost[];
+  skipped: string[];
+}
+
+export interface DeletedGroupPost {
+  group_id: string;
+  post_id: string;
+}
+
+export interface ChangesResponse {
+  groups: Group[];
+  reset: string[];
+  posts: GroupPost[];
+  deleted: DeletedGroupPost[];
+  cursors: Record<string, number>;
+  more: boolean;
+  incoming_requests: number;
+}
+
+export interface HubServer {
+  id: string;
+  name: string;
+  last_seen: string | null;
+}
+
+export interface CreatedHubServer {
+  id: string;
+  name: string;
+  key: string;
+}
+
+// ── Your own SuperBrain server (/hubs and /library) ──────────────────
+
+export type OwnServerHubStatus = 'ok' | 'unreachable' | 'revoked';
+
+export interface OwnServerHubLink {
+  origin: string;
+  name: string;
+  server_id: string;
+  status: OwnServerHubStatus;
+  last_contact: string | null;
+}
+
+export interface AddToLibraryRequest {
+  url: string;
+  title?: string | null;
+  summary?: string | null;
+  tags?: string[] | null;
+  category?: string | null;
+  content_type?: GroupPostContentType | null;
+  thumbnail_url?: string | null;
+}
+
+export interface AddToLibraryResponse {
+  shortcode: string;
+  already_saved: boolean;
+}
+
+// ── Per-group local preferences ──────────────────────────────────────
+
+export interface GroupPreferenceEntry {
+  pinned?: boolean;
+  muted?: boolean;
+  lastUsedAt?: number;
+}
+
+export type GroupPreferencesMap = Record<string, GroupPreferenceEntry>;
+
+export function groupPrefKey(origin: string, groupId: string): string {
+  return `${origin}\n${groupId}`;
+}
 
 export class HubApiError extends Error {
   public readonly status: number;

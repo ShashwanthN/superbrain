@@ -18,6 +18,8 @@ import hubsService from '../services/hubs';
 import localDb from '../services/localDb';
 import { HubRequestRecord, SavedHub } from '../services/hubTypes';
 import { formatExpiry, formatHubError, isOfflineHubError } from '../services/hubFormat';
+import groupPrefsService from '../services/groupPrefs';
+import { requestGroupNotificationPermissionOnce } from '../services/notificationService';
 import HubAvatar from '../components/HubAvatar';
 import ConfirmDialog from '../components/ConfirmDialog';
 import CustomToast from '../components/CustomToast';
@@ -111,6 +113,8 @@ const GroupRequestsScreen = ({ navigation }: Props) => {
     try {
       const group = await hubsService.getClient(req.hub_origin).acceptRequest(req.id);
       await localDb.upsertHubGroups(req.hub_origin, [group]);
+      await groupPrefsService.publishShareTargets();
+      requestGroupNotificationPermissionOnce().catch(() => {});
       await removeLocalRequest(req);
       Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success);
       showToast(`Joined "${group.name}".`, 'success');

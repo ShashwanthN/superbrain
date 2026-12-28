@@ -19,14 +19,27 @@ import { NativeStackScreenProps } from '@react-navigation/native-stack';
 import { RootStackParamList } from '../../App';
 import { colors } from '../theme/colors';
 import hubsService from '../services/hubs';
-import { Device, isHubApiError, Me, OwningGroupSummary, SavedHub } from '../services/hubTypes';
+import apiService from '../services/api';
+import {
+  classifyOwnServerHubsError,
+  linkOwnServerToHub,
+  unlinkOwnServerFromHub,
+} from '../services/groupLogic';
+import {
+  Device,
+  OwnServerHubLink,
+  isHubApiError,
+  Me,
+  OwningGroupSummary,
+  SavedHub,
+} from '../services/hubTypes';
 import {
   formatHubError,
   formatRelativeTime,
   isOfflineHubError,
   pickHubPhoto,
 } from '../services/hubFormat';
-import { validateHandle } from '../services/hubAddress';
+import { isLocalOrPrivateOrigin, validateHandle } from '../services/hubAddress';
 import HubAvatar from '../components/HubAvatar';
 import ConfirmDialog from '../components/ConfirmDialog';
 import CustomToast from '../components/CustomToast';
@@ -61,6 +74,13 @@ const HubProfileScreen = ({ navigation, route }: Props) => {
   const [showDeleteConfirm, setShowDeleteConfirm] = useState(false);
   const [deletingAccount, setDeletingAccount] = useState(false);
   const [blockingGroups, setBlockingGroups] = useState<OwningGroupSummary[]>([]);
+
+  // Own-server summary linking
+  const [hasOwnServer, setHasOwnServer] = useState(false);
+  const [serverLink, setServerLink] = useState<OwnServerHubLink | null>(null);
+  const [serverNeedsUpdate, setServerNeedsUpdate] = useState(false);
+  const [serverLinkBusy, setServerLinkBusy] = useState(false);
+  const [serverLinkError, setServerLinkError] = useState<string | null>(null);
 
   const [toast, setToast] = useState({
     visible: false,
@@ -104,6 +124,9 @@ const HubProfileScreen = ({ navigation, route }: Props) => {
       applyMe(freshMe);
       setDevices(deviceList);
       await hubsService.updateHubMe(hubOrigin, freshMe);
+
+      // Load own server link status (never fails the profile load)
+      await loadServerLinkState();
     } catch (err) {
       if (isHubApiError(err) && err.code === 'unauthorized') {
         showToast('Signed out because your session expired.', 'warning');
@@ -124,6 +147,67 @@ const HubProfileScreen = ({ navigation, route }: Props) => {
   useEffect(() => {
     loadData(false);
   }, [hubOrigin]);
+
+  const loadServerLinkState = async () => {
+    setServerLinkError(null);
+    setServerNeedsUpdate(false);
+    const serverCfg = apiService.getCurrentServerConfig();
+    if (!serverCfg) {
+      setHasOwnServer(false);
+      setServerLink(null);
+      return;
+    }
+    setHasOwnServer(true);
+    try {
+      const linked = await apiService.getLinkedHubs();
+      const match = linked.find(h => h.origin === hubOrigin) ?? null;
+      setServerLink(match);
+    } catch (err) {
+      if (classifyOwnServerHubsError(err) === 'needs_update') {
+        setServerNeedsUpdate(true);
+        setServerLink(null);
+      } else {
+        setServerLinkError('Could not check your server.');
+      }
+    }
+  };
+
+  const handleToggleServerLink = async (next: boolean) => {
+    if (serverLinkBusy || !hasOwnServer || serverNeedsUpdate) return;
+    setServerLinkBusy(true);
+    setServerLinkError(null);
+    try {
+      if (next) {
+        const result = await linkOwnServerToHub({
+          origin: hubOrigin,
+          serverName: 'SuperBrain server',
+          createHubServer: serverName => hubsService.getClient(hubOrigin).createServer(serverName),
+          putOwnServerHub: payload => apiService.putLinkedHub(payload),
+          deleteHubServer: serverId => hubsService.getClient(hubOrigin).deleteServer(serverId),
+        });
+        setServerLink(result);
+        showToast('Server linked for summaries.', 'success');
+      } else {
+        await unlinkOwnServerFromHub({
+          origin: hubOrigin,
+          serverId: serverLink?.server_id ?? null,
+          deleteOwnServerHub: o => apiService.deleteLinkedHub(o),
+          deleteHubServer: serverId => hubsService.getClient(hubOrigin).deleteServer(serverId),
+        });
+        setServerLink(null);
+        showToast('Server unlinked.', 'info');
+      }
+    } catch (err) {
+      if (classifyOwnServerHubsError(err) === 'needs_update') {
+        setServerNeedsUpdate(true);
+        setServerLinkError('Update your server to link it to a hub.');
+      } else {
+        setServerLinkError(formatHubError(err, 'Could not update server link.'));
+      }
+    } finally {
+      setServerLinkBusy(false);
+    }
+  };
 
   const handleSaveProfile = async () => {
     if (busyRef.current || !me) return;
@@ -460,6 +544,67 @@ const HubProfileScreen = ({ navigation, route }: Props) => {
               <Text style={styles.primaryButtonText}>Save profile</Text>
             )}
           </TouchableOpacity>
+        </View>
+
+        {/* Use my server for summaries */}
+        <View style={styles.section}>
+          <Text style={styles.sectionTitle}>Summaries</Text>
+          <View style={styles.card}>
+            <View style={[styles.switchRow, { borderTopWidth: 0, paddingTop: 0, marginBottom: 4 }]}>
+              <View style={styles.switchTextWrap}>
+                <Text style={styles.switchTitle}>Use my server for summaries</Text>
+                <Text style={styles.switchSubtitle}>
+                  Links you share are analysed by your server, and only the summary and picture are sent.
+                </Text>
+              </View>
+              {serverLinkBusy ? (
+                <ActivityIndicator size="small" color={colors.primary} />
+              ) : (
+                <Switch
+                  value={Boolean(serverLink)}
+                  onValueChange={handleToggleServerLink}
+                  disabled={!hasOwnServer || serverNeedsUpdate || serverLinkBusy}
+                  trackColor={{ false: colors.border, true: colors.primary }}
+                  thumbColor="#fff"
+                  accessibilityLabel="Use my server for summaries"
+                />
+              )}
+            </View>
+
+            {!hasOwnServer && (
+              <Text style={styles.serverStatusText}>
+                Set up your server in Settings to link it.
+              </Text>
+            )}
+            {serverNeedsUpdate && (
+              <Text style={styles.serverStatusWarning}>
+                Update your server to use this feature.
+              </Text>
+            )}
+            {serverLink && (
+              <Text
+                style={
+                  serverLink.status === 'ok'
+                    ? styles.serverStatusOk
+                    : styles.serverStatusWarning
+                }
+              >
+                {serverLink.status === 'ok'
+                  ? 'Working'
+                  : serverLink.status === 'unreachable'
+                    ? "Can't reach the hub"
+                    : 'Needs linking again'}
+              </Text>
+            )}
+            {isLocalOrPrivateOrigin(hubOrigin) && hasOwnServer && !serverNeedsUpdate && (
+              <Text style={styles.serverStatusText}>
+                This hub uses a local or private address, so your server may not be able to reach it.
+              </Text>
+            )}
+            {serverLinkError && (
+              <Text style={styles.serverStatusError}>{serverLinkError}</Text>
+            )}
+          </View>
         </View>
 
         {/* Signed-in phones */}
@@ -946,6 +1091,28 @@ const styles = StyleSheet.create({
     fontSize: 12,
     color: colors.textMuted,
     marginTop: 2,
+  },
+  serverStatusText: {
+    fontSize: 12,
+    color: colors.textMuted,
+    marginTop: 6,
+  },
+  serverStatusOk: {
+    fontSize: 12,
+    fontWeight: '600',
+    color: colors.success,
+    marginTop: 6,
+  },
+  serverStatusWarning: {
+    fontSize: 12,
+    fontWeight: '600',
+    color: colors.warning,
+    marginTop: 6,
+  },
+  serverStatusError: {
+    fontSize: 12,
+    color: colors.error,
+    marginTop: 6,
   },
 });
 

@@ -23,6 +23,12 @@ export function formatHubError(err: unknown, fallback = 'Something went wrong.')
         return 'This group has reached its limit of 100 members.';
       case 'too_many_groups':
         return 'You’ve reached the limit of 50 groups on this hub.';
+      case 'too_many_servers':
+        return 'You’ve reached the limit of 10 linked servers on this hub.';
+      case 'link_not_allowed':
+        return 'This link can’t be shared to groups.';
+      case 'lease_lost':
+        return 'The job lease expired. Try again.';
       case 'already_member':
         return 'This person is already a member of the group.';
       case 'invite_invalid':

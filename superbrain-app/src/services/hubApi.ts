@@ -10,20 +10,25 @@
 import { isSafeHubImageUrl, normalizeHubOrigin } from './hubAddress';
 import {
   AuthVerifyResponse,
+  ChangesResponse,
+  CreatedHubServer,
   CreatedInvite,
   Device,
   Group,
   GroupInvite,
   GroupMember,
+  GroupPost,
   GroupRequest,
   HubApiError,
   HubInfo,
   HubPhotoUpload,
+  HubServer,
   InvitePreview,
   Me,
   OwningGroupSummary,
   Person,
   RequestsListResponse,
+  ShareResult,
 } from './hubTypes';
 
 export const DEFAULT_HUB_TIMEOUT_MS = 15000;
@@ -584,5 +589,61 @@ export class HubClient {
 
   public joinByInvite(code: string): Promise<Group> {
     return this.request<Group>(`/invites/${enc(code)}/join`, { method: 'POST' });
+  }
+
+  // ── Sharing ──────────────────────────────────────────────────────────
+
+  public shareToGroups(
+    shareId: string,
+    payload: { url: string; title?: string; group_ids: string[] },
+  ): Promise<ShareResult> {
+    const body: { url: string; title?: string; group_ids: string[] } = {
+      url: payload.url,
+      group_ids: payload.group_ids,
+    };
+    if (payload.title) body.title = payload.title;
+    return this.request<ShareResult>(`/shares/${enc(shareId)}`, {
+      method: 'PUT',
+      body,
+    });
+  }
+
+  public async undoShare(shareId: string): Promise<void> {
+    await this.request<void>(`/shares/${enc(shareId)}`, { method: 'DELETE' });
+  }
+
+  public async deletePost(postId: string): Promise<void> {
+    await this.request<void>(`/posts/${enc(postId)}`, { method: 'DELETE' });
+  }
+
+  public retryPost(postId: string): Promise<GroupPost> {
+    return this.request<GroupPost>(`/posts/${enc(postId)}/retry`, { method: 'POST' });
+  }
+
+  // ── Changes ──────────────────────────────────────────────────────────
+
+  public getChanges(cursors: Record<string, number>): Promise<ChangesResponse> {
+    return this.request<ChangesResponse>('/changes', {
+      method: 'POST',
+      body: { cursors },
+    });
+  }
+
+  // ── Servers ──────────────────────────────────────────────────────────
+
+  public createServer(name: string): Promise<CreatedHubServer> {
+    return this.request<CreatedHubServer>('/servers', {
+      method: 'POST',
+      body: { name: name.trim() },
+    });
+  }
+
+  public async listServers(): Promise<HubServer[]> {
+    const data = await this.request<{ servers: HubServer[] }>('/servers', { method: 'GET' });
+    return data?.servers ?? [];
+  }
+
+  public async deleteServer(serverId: string): Promise<void> {
+    await this.request<void>(`/servers/${enc(serverId)}`, { method: 'DELETE' });
   }
 }

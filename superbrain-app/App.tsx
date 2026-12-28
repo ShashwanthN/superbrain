@@ -32,6 +32,8 @@ import InviteJoinScreen from './src/screens/InviteJoinScreen';
 import apiService from './src/services/api';
 import { parseDeepLink, ParsedDeepLink } from './src/services/hubAddress';
 import hubsService from './src/services/hubs';
+import localDb from './src/services/localDb';
+import outboxBridge from './src/services/outboxBridge';
 import * as Notifications from 'expo-notifications';
 import { scheduleWatchLaterNotification, handleMarkAsWatched } from './src/services/notificationService';
 import { Post, Collection } from './src/types';
@@ -80,6 +82,53 @@ export default function App() {
       });
     } else if (parsed.type === 'invite_invalid') {
       Alert.alert('Invalid invite link', parsed.reason);
+    } else if (parsed.type === 'group_invalid') {
+      Alert.alert('Invalid group link', parsed.reason);
+    } else if (parsed.type === 'group') {
+      (async () => {
+        try {
+          const signedIn = await hubsService.isSignedInTo(parsed.hubOrigin);
+          if (!signedIn) {
+            Alert.alert(
+              'Not signed in',
+              `You aren't signed in to ${parsed.hubOrigin}. Add that hub in Settings to open this group.`,
+            );
+            return;
+          }
+          const cached = await localDb.getHubGroup(parsed.hubOrigin, parsed.groupId);
+          if (!cached) {
+            // Check once with the hub in case the group was just joined
+            try {
+              const fresh = await hubsService.getClient(parsed.hubOrigin).getGroup(parsed.groupId);
+              await localDb.upsertHubGroups(parsed.hubOrigin, [fresh]);
+            } catch {
+              Alert.alert(
+                'Group unavailable',
+                "You're not a member of this group, or it could not be reached.",
+              );
+              return;
+            }
+          }
+          navigationRef.current?.navigate('GroupDetail', {
+            hubOrigin: parsed.hubOrigin,
+            groupId: parsed.groupId,
+          });
+        } catch {
+          Alert.alert('Group unavailable', 'Could not open this group right now.');
+        }
+      })();
+    } else if (parsed.type === 'requests') {
+      (async () => {
+        const hubs = await hubsService.loadHubs();
+        if (hubs.length === 0) {
+          Alert.alert(
+            'No hub connected',
+            'Add a hub in Settings to see group requests.',
+          );
+          return;
+        }
+        navigationRef.current?.navigate('GroupRequests');
+      })();
     }
   };
 
@@ -144,7 +193,14 @@ export default function App() {
       if (url) {
         console.log('App.tsx - URL DETECTED:', url);
         const parsed = parseDeepLink(url);
-        if (parsed.type === 'share' || parsed.type === 'invite' || parsed.type === 'invite_invalid') {
+        if (
+          parsed.type === 'share' ||
+          parsed.type === 'invite' ||
+          parsed.type === 'invite_invalid' ||
+          parsed.type === 'group' ||
+          parsed.type === 'group_invalid' ||
+          parsed.type === 'requests'
+        ) {
           console.log('App.tsx - Deep link detected:', parsed.type);
           setInitialRoute('Home');
           pendingDeepLinkRef.current = parsed;
@@ -158,6 +214,11 @@ export default function App() {
         apiService.initialize(),
         hubsService.loadHubs(),
       ]);
+
+      // Connect the native Android outbox (syncs server/hubs, migrates keys, hands over old queue)
+      outboxBridge.initialize().catch(err => {
+        console.warn('Outbox initialization error:', err);
+      });
 
       // Handle notification tap when app was fully killed
       // addNotificationResponseReceivedListener doesn't fire in killed state,

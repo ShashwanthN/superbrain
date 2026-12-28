@@ -31,7 +31,11 @@ import localDb from '../services/localDb';
 import { HubGroupRecord, SavedHub } from '../services/hubTypes';
 import { formatHubError } from '../services/hubFormat';
 import HubAvatar from '../components/HubAvatar';
-import { rescheduleWatchLaterNotification } from '../services/notificationService';
+import {
+  rescheduleWatchLaterNotification,
+  requestGroupNotificationPermissionOnce,
+} from '../services/notificationService';
+import groupPrefsService from '../services/groupPrefs';
 import CustomToast from '../components/CustomToast';
 import BottomNav from '../components/BottomNav';
 
@@ -185,6 +189,8 @@ const LibraryScreen = () => {
     try {
       const group = await hubsService.getClient(targetOrigin).createGroup(trimmed);
       await localDb.upsertHubGroups(targetOrigin, [group]);
+      await groupPrefsService.publishShareTargets();
+      requestGroupNotificationPermissionOnce().catch(() => {});
       const updated = await hubsService.getCachedGroups();
       setGroups(updated);
       setShowCreateGroupModal(false);

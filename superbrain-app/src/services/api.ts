@@ -3,6 +3,7 @@ import AsyncStorage from '@react-native-async-storage/async-storage';
 import { Post, ApiResponse, QueueStatus, DatabaseStats, RetryQueueItem, Collection, OpenCodePlan, OpenCodeSettings } from '../types';
 import { TaxonomyPayload } from './taxonomySupport';
 import { SaveReply } from './saveOutcome';
+import { AddToLibraryRequest, AddToLibraryResponse, OwnServerHubLink } from './hubTypes';
 
 export type AnalyzeReply = SaveReply & { data?: Post };
 
@@ -40,6 +41,35 @@ class ApiService {
   private apiToken: string | null = null;
   // Default only for development/fallback; user must explicitly configure for production use
   private apiUrl: string = '';
+  private serverConfigListeners = new Set<(config: { url: string; token: string } | null) => void>();
+
+  public subscribeServerConfig(
+    listener: (config: { url: string; token: string } | null) => void,
+  ): () => void {
+    this.serverConfigListeners.add(listener);
+    return () => {
+      this.serverConfigListeners.delete(listener);
+    };
+  }
+
+  private emitServerConfig(): void {
+    const config = this.apiUrl && this.apiToken
+      ? { url: this.apiUrl, token: this.apiToken }
+      : null;
+    for (const listener of this.serverConfigListeners) {
+      try {
+        listener(config);
+      } catch (e) {
+        console.warn('serverConfig listener error:', e);
+      }
+    }
+  }
+
+  public getCurrentServerConfig(): { url: string; token: string } | null {
+    return this.apiUrl && this.apiToken
+      ? { url: this.apiUrl, token: this.apiToken }
+      : null;
+  }
 
   async initialize() {
     const storedToken = await AsyncStorage.getItem('apiToken');
@@ -55,6 +85,7 @@ class ApiService {
       // Use env var if set, otherwise empty for first-time setup
       this.apiUrl = process.env.EXPO_PUBLIC_API_URL || '';
     }
+    this.emitServerConfig();
   }
 
   public get currentApiUrl(): string {
@@ -68,11 +99,20 @@ class ApiService {
     }
     this.apiToken = normalizedToken;
     await AsyncStorage.setItem('apiToken', normalizedToken);
+    this.emitServerConfig();
   }
 
   async setApiUrl(url: string) {
     this.apiUrl = url;
     await AsyncStorage.setItem('apiUrl', url);
+    this.emitServerConfig();
+  }
+
+  async clearServerConfig() {
+    this.apiUrl = '';
+    this.apiToken = null;
+    await AsyncStorage.multiRemove(['apiUrl', 'apiToken']);
+    this.emitServerConfig();
   }
 
   async getApiToken(): Promise<string | null> {
@@ -840,6 +880,55 @@ class ApiService {
     const headers = await this.getHeaders();
     const baseUrl = await this.getBaseUrl();
     await axios.delete(`${baseUrl}/queue/${shortcode}`, { headers });
+  }
+
+  // ── Hub linking & group library copy ─────────────────────────────
+
+  async getLinkedHubs(timeoutMs = DEFAULT_TIMEOUT): Promise<OwnServerHubLink[]> {
+    const headers = await this.getHeaders();
+    const baseUrl = await this.getBaseUrl();
+    const response = await axios.get<{ hubs: OwnServerHubLink[] }>(
+      `${baseUrl}/hubs`,
+      { headers, timeout: timeoutMs },
+    );
+    return Array.isArray(response.data?.hubs) ? response.data.hubs : [];
+  }
+
+  async putLinkedHub(payload: {
+    origin: string;
+    name: string;
+    server_id: string;
+    key: string;
+  }): Promise<OwnServerHubLink> {
+    const headers = await this.getHeaders();
+    const baseUrl = await this.getBaseUrl();
+    const response = await axios.put<OwnServerHubLink>(
+      `${baseUrl}/hubs`,
+      payload,
+      { headers, timeout: DEFAULT_TIMEOUT },
+    );
+    return response.data;
+  }
+
+  async deleteLinkedHub(origin: string, timeoutMs = DEFAULT_TIMEOUT): Promise<void> {
+    const headers = await this.getHeaders();
+    const baseUrl = await this.getBaseUrl();
+    await axios.delete(`${baseUrl}/hubs`, {
+      headers,
+      params: { origin },
+      timeout: timeoutMs,
+    });
+  }
+
+  async addToLibrary(payload: AddToLibraryRequest): Promise<AddToLibraryResponse> {
+    const headers = await this.getHeaders();
+    const baseUrl = await this.getBaseUrl();
+    const response = await axios.post<AddToLibraryResponse>(
+      `${baseUrl}/library`,
+      payload,
+      { headers, timeout: 30000 },
+    );
+    return response.data;
   }
 }
 

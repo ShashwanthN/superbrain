@@ -19,6 +19,7 @@ import { colors } from '../theme/colors';
 import hubsService, { parseInviteLink } from '../services/hubs';
 import { InvitePreview } from '../services/hubTypes';
 import { formatExpiry, formatHubError } from '../services/hubFormat';
+import { requestGroupNotificationPermissionOnce } from '../services/notificationService';
 import HubAvatar from '../components/HubAvatar';
 import CustomToast from '../components/CustomToast';
 
@@ -119,6 +120,7 @@ const InviteJoinScreen = ({ navigation, route }: Props) => {
     try {
       const group = await hubsService.getClient(hubOrigin).joinByInvite(code);
       await hubsService.refreshHubGroups(hubOrigin).catch(() => {});
+      requestGroupNotificationPermissionOnce().catch(() => {});
       Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success);
       navigation.replace('GroupDetail', { hubOrigin, groupId: group.id });
     } catch (err) {

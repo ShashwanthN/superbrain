@@ -16,6 +16,8 @@ import apiService from './api';
 import localDb from './localDb';
 import { collectionsService } from './collections';
 import { decideSave } from './saveOutcome';
+import * as nativeOutbox from './nativeOutbox';
+import { LegacyPendingItem } from './groupLogic';
 
 const ANALYZING_POSTS_KEY = '@superbrain_analyzing_posts';
 const FAILED_POSTS_KEY = '@superbrain_failed_posts';
@@ -130,14 +132,33 @@ class PostsCacheService {
 
   // ─── Pending analysis queue (share → resent until the server has it) ────
 
+  async readLegacyPendingAnalyses(): Promise<LegacyPendingItem[]> {
+    return this.exclusive(async () => [...this.pendingAnalysesList]);
+  }
+
+  /** Remove one item from the old pending queue without altering analyzing state (used after outbox handover). */
+  async removeLegacyPendingItemOnly(item: LegacyPendingItem): Promise<void> {
+    await this.exclusive(async () => {
+      const before = this.pendingAnalysesList.length;
+      this.pendingAnalysesList = this.pendingAnalysesList.filter(
+        x => !(x.shortcode === item.shortcode && x.queuedAt === item.queuedAt && x.url === item.url),
+      );
+      if (this.pendingAnalysesList.length !== before) {
+        await this.store(PENDING_ANALYSES_KEY, this.pendingAnalysesList);
+      }
+    });
+  }
+
   /** Queue a link and mark it as analyzing. Await this before sending it. */
   async enqueuePendingAnalysis(a: PendingAnalysis): Promise<void> {
-    await this.exclusive(async () => {
-      // De-duplicate by shortcode
-      this.pendingAnalysesList = this.pendingAnalysesList.filter(x => x.shortcode !== a.shortcode);
-      this.pendingAnalysesList.push(a);
-      await this.store(PENDING_ANALYSES_KEY, this.pendingAnalysesList);
-    });
+    if (!nativeOutbox.isAvailable) {
+      await this.exclusive(async () => {
+        // De-duplicate by shortcode
+        this.pendingAnalysesList = this.pendingAnalysesList.filter(x => x.shortcode !== a.shortcode);
+        this.pendingAnalysesList.push(a);
+        await this.store(PENDING_ANALYSES_KEY, this.pendingAnalysesList);
+      });
+    }
     // A failed entry would make HomeScreen remove the new placeholder
     await this.removeFailed(a.shortcode);
     await this.markAsAnalyzing(a.shortcode);
@@ -158,6 +179,10 @@ class PostsCacheService {
 
   /** Send one queued link. `force` asks the server to redo an earlier analysis. */
   sendPendingAnalysis(shortcode: string, force = false): Promise<void> {
+    if (nativeOutbox.isAvailable) {
+      // On Android the native outbox is the sole sender of new saves
+      return nativeOutbox.sendNow();
+    }
     let sending = this.sending.get(shortcode);
     if (!sending) {
       sending = this.send(shortcode, force)
@@ -203,7 +228,7 @@ class PostsCacheService {
   }
 
   /** The server knows a link under another ID (short links): move everything to it. */
-  private async moveShortcode(from: string, to: string): Promise<void> {
+  async moveShortcode(from: string, to: string): Promise<void> {
     const placeholder = await localDb.getPost(from);
     if (placeholder) {
       if (!(await localDb.getPost(to))) await this.savePosts([{ ...placeholder, shortcode: to }]);
@@ -226,6 +251,10 @@ class PostsCacheService {
    * Resolves to true if any link left the queue. Can take minutes: don't block on it.
    */
   flushPendingAnalyses(): Promise<boolean> {
+    if (nativeOutbox.isAvailable) {
+      // Never send from JS when the native outbox is active
+      return Promise.resolve(false);
+    }
     if (!this.flushing) {
       this.flushing = this.runFlush().finally(() => {
         this.flushing = null;
@@ -249,13 +278,15 @@ class PostsCacheService {
   }
 
   /** Fail the placeholders of links the server accepted but then gave up on. */
-  async failAbandonedAnalyses(): Promise<void> {
+  async failAbandonedAnalyses(skipShortcodes?: Set<string>): Promise<void> {
     await this.exclusive(async () => {});
     for (const shortcode of this.getAnalyzingPosts()) {
       if (this.isPendingAnalysis(shortcode)) continue;
+      if (skipShortcodes?.has(shortcode)) continue;
       if (!(await apiService.isAnalysisGone(shortcode))) continue;
       // Shared again or deleted while we were asking
       if (this.isPendingAnalysis(shortcode) || !this.isAnalyzing(shortcode)) continue;
+      if (skipShortcodes?.has(shortcode)) continue;
       const post = await localDb.getPost(shortcode);
       if (post && !post.analyzed_at) {
         await this.markAsFailed(shortcode, post.url, post.title, post.thumbnail_url, post.content_type);

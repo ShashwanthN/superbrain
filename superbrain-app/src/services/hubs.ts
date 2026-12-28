@@ -24,6 +24,10 @@ import {
   SavedHub,
 } from './hubTypes';
 import localDb from './localDb';
+import apiService from './api';
+import * as nativeOutbox from './nativeOutbox';
+import groupPrefsService from './groupPrefs';
+import { unlinkOwnServerFromHub } from './groupLogic';
 
 export {
   normalizeHubOrigin,
@@ -44,12 +48,11 @@ const HUB_KEY_PREFIX = '@superbrain_hub_key_v1:';
  */
 export interface HubKeyStore {
   getKey(origin: string): Promise<string | null>;
-  setKey(origin: string, key: string): Promise<void>;
+  setKey(origin: string, key: string, userId?: string): Promise<void>;
   deleteKey(origin: string): Promise<void>;
 }
 
 const asyncStorageKeyStore: HubKeyStore = {
-  // Temporary AsyncStorage storage; will be replaced by the native Keystore module.
   async getKey(origin: string): Promise<string | null> {
     return AsyncStorage.getItem(`${HUB_KEY_PREFIX}${origin}`);
   },
@@ -57,6 +60,30 @@ const asyncStorageKeyStore: HubKeyStore = {
     await AsyncStorage.setItem(`${HUB_KEY_PREFIX}${origin}`, key);
   },
   async deleteKey(origin: string): Promise<void> {
+    await AsyncStorage.removeItem(`${HUB_KEY_PREFIX}${origin}`);
+  },
+};
+
+const nativeKeyStore: HubKeyStore = {
+  async getKey(origin: string): Promise<string | null> {
+    return nativeOutbox.getHubKey(origin);
+  },
+  async setKey(origin: string, key: string, userId?: string): Promise<void> {
+    if (!userId) {
+      throw new Error('Missing user ID for native hub key storage.');
+    }
+    await nativeOutbox.setHub({ origin, key, userId });
+    // If an old AsyncStorage copy exists, remove it only after confirming native read-back
+    const legacyKey = await AsyncStorage.getItem(`${HUB_KEY_PREFIX}${origin}`);
+    if (legacyKey !== null) {
+      const readBack = await nativeOutbox.getHubKey(origin);
+      if (readBack === key) {
+        await AsyncStorage.removeItem(`${HUB_KEY_PREFIX}${origin}`);
+      }
+    }
+  },
+  async deleteKey(origin: string): Promise<void> {
+    await nativeOutbox.removeHub(origin);
     await AsyncStorage.removeItem(`${HUB_KEY_PREFIX}${origin}`);
   },
 };
@@ -69,7 +96,7 @@ export type HubsChangeEvent = {
 type HubsListener = (event: HubsChangeEvent) => void;
 
 class HubsService {
-  private keyStore: HubKeyStore = asyncStorageKeyStore;
+  private keyStore: HubKeyStore = nativeOutbox.isAvailable ? nativeKeyStore : asyncStorageKeyStore;
   private hubs: SavedHub[] = [];
   private loaded = false;
   private loadingPromise: Promise<SavedHub[]> | null = null;
@@ -121,21 +148,64 @@ class HubsService {
             const parsed = JSON.parse(raw);
             if (Array.isArray(parsed)) {
               const valid: SavedHub[] = [];
+              const lost: { origin: string; name: string }[] = [];
               for (const item of parsed) {
                 if (!item || typeof item.origin !== 'string' || !item.me) continue;
                 const norm = normalizeHubOrigin(item.origin);
                 if ('error' in norm) continue;
-                const key = await this.keyStore.getKey(norm.origin);
-                if (!key) continue; // drop metadata if key is gone
+                const me = item.me as Me;
+                let key = await this.keyStore.getKey(norm.origin);
+                // One-time migration from AsyncStorage into the native Keystore module
+                if (nativeOutbox.isAvailable) {
+                  const legacyStorageKey = `${HUB_KEY_PREFIX}${norm.origin}`;
+                  const legacyKey = await AsyncStorage.getItem(legacyStorageKey);
+                  if (!key && legacyKey) {
+                    await nativeOutbox.setHub({
+                      origin: norm.origin,
+                      key: legacyKey,
+                      userId: me.id,
+                    });
+                    const readBack = await nativeOutbox.getHubKey(norm.origin);
+                    if (readBack === legacyKey) {
+                      await AsyncStorage.removeItem(legacyStorageKey);
+                    }
+                    key = readBack;
+                  } else if (key && legacyKey) {
+                    // Already migrated earlier, remove the leftover copy after verifying read-back
+                    if (key === legacyKey) {
+                      await AsyncStorage.removeItem(legacyStorageKey);
+                    }
+                  } else if (key) {
+                    // Tell native outbox about signed-in hub on startup (ensures alerts/targets are active)
+                    await nativeOutbox.setHub({
+                      origin: norm.origin,
+                      key,
+                      userId: me.id,
+                    }).catch(() => {});
+                  }
+                }
+                const name = typeof item.name === 'string' && item.name ? item.name : norm.origin;
+                if (!key) {
+                  lost.push({ origin: norm.origin, name });
+                  continue;
+                }
                 valid.push({
                   origin: norm.origin,
-                  name: typeof item.name === 'string' && item.name ? item.name : norm.origin,
+                  name,
                   signup: item.signup === 'open' ? 'open' : 'closed',
-                  me: item.me as Me,
+                  me,
                   addedAt: typeof item.addedAt === 'string' ? item.addedAt : new Date().toISOString(),
                 });
               }
               this.hubs = valid;
+              // The hub refused the key while the app was closed, or the phone lost it
+              for (const hub of lost) {
+                await this.keyStore.deleteKey(hub.origin);
+                await localDb.clearHubData(hub.origin);
+                await groupPrefsService.removeHubPrefs(hub.origin);
+                this.pendingSignOutNotice = hub;
+              }
+              if (lost.length > 0) await this.persist();
             }
           }
         } catch (e) {
@@ -212,7 +282,7 @@ class HubsService {
     if ('error' in norm) throw new Error(norm.error);
     await this.loadHubs();
 
-    await this.keyStore.setKey(norm.origin, key);
+    await this.keyStore.setKey(norm.origin, key, me.id);
     const saved: SavedHub = {
       origin: norm.origin,
       name: info.name,
@@ -250,6 +320,12 @@ class HubsService {
     return me;
   }
 
+  public async handleNativeSignedOut(origin: string): Promise<void> {
+    const norm = normalizeHubOrigin(origin);
+    if ('error' in norm) return;
+    await this.handleUnauthorized(norm.origin);
+  }
+
   private async handleUnauthorized(origin: string): Promise<void> {
     await this.loadHubs();
     const existing = this.hubs.find(h => h.origin === origin);
@@ -271,14 +347,33 @@ class HubsService {
     this.hubs = this.hubs.filter(h => h.origin !== origin);
     await this.persist();
     await localDb.clearHubData(origin);
+    await groupPrefsService.removeHubPrefs(origin);
 
     this.emit({ origin, name, reason });
   }
 
-  /** Sign out of one hub (revokes key best-effort, clears key + local rows). */
+  /** Sign out of one hub (turns off own-server summary linking, revokes key, clears key + local rows). */
   public async signOut(origin: string): Promise<void> {
     const norm = normalizeHubOrigin(origin);
     if ('error' in norm) return;
+    // Best-effort unlink "Use my server for summaries" before revoking the hub key
+    try {
+      const serverCfg = apiService.getCurrentServerConfig();
+      if (serverCfg) {
+        const linked = await apiService.getLinkedHubs(4000).catch(() => []);
+        const match = linked.find(h => h.origin === norm.origin);
+        if (match) {
+          await unlinkOwnServerFromHub({
+            origin: norm.origin,
+            serverId: match.server_id,
+            deleteOwnServerHub: o => apiService.deleteLinkedHub(o, 4000),
+            deleteHubServer: id => this.getClient(norm.origin).deleteServer(id),
+          });
+        }
+      }
+    } catch {
+      // Best effort: server might be offline or too old
+    }
     try {
       await this.getClient(norm.origin).signOut();
     } catch {
@@ -299,11 +394,12 @@ class HubsService {
     return localDb.getHubGroups(origin);
   }
 
-  /** Refresh groups for one hub and update localDb. */
+  /** Refresh groups for one hub and update localDb + share targets. */
   public async refreshHubGroups(origin: string): Promise<Group[]> {
     const client = this.getClient(origin);
     const groups = await client.listGroups();
     await localDb.replaceHubGroups(client.origin, groups);
+    await groupPrefsService.publishShareTargets();
     return groups;
   }
 

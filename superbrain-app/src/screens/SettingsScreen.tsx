@@ -9,6 +9,7 @@ import {
   ActivityIndicator,
   Linking,
   Modal,
+  Switch,
 } from 'react-native';
 import { Ionicons } from '@expo/vector-icons';
 import { colors } from '../theme/colors';
@@ -18,6 +19,7 @@ import apiService from '../services/api';
 import localDb from '../services/localDb';
 import postsCache from '../services/postsCache';
 import hubsService from '../services/hubs';
+import groupPrefsService from '../services/groupPrefs';
 import { SavedHub } from '../services/hubTypes';
 import CustomToast from '../components/CustomToast';
 import { RootStackParamList } from '../../App';
@@ -80,6 +82,7 @@ const SettingsScreen = () => {
   const [queueStatus, setQueueStatus] = useState<QueueStatus | null>(null);
   const [hubs, setHubs] = useState<SavedHub[]>([]);
   const [incomingRequestCount, setIncomingRequestCount] = useState(0);
+  const [groupOnlyDefault, setGroupOnlyDefault] = useState(false);
   const [flushingRetry, setFlushingRetry] = useState(false);
   const [resettingDb, setResettingDb] = useState(false);
   const [toast, setToast] = useState({ visible: false, message: '', type: 'info' as 'success' | 'error' | 'warning' | 'info' });
@@ -118,13 +121,22 @@ const SettingsScreen = () => {
 
   const loadHubsSummary = async () => {
     try {
-      const list = await hubsService.loadHubs();
+      const [list, cached, defaultGroupOnly] = await Promise.all([
+        hubsService.loadHubs(),
+        hubsService.getCachedRequests(),
+        groupPrefsService.getGroupOnlyDefault(),
+      ]);
       setHubs(list);
-      const cached = await hubsService.getCachedRequests();
       setIncomingRequestCount(cached.incomingCount);
+      setGroupOnlyDefault(defaultGroupOnly);
     } catch {
       // non-fatal
     }
+  };
+
+  const handleToggleGroupOnlyDefault = async (next: boolean) => {
+    setGroupOnlyDefault(next);
+    await groupPrefsService.setGroupOnlyDefault(next);
   };
 
   // Handle QR scan data when returning from QRScanner
@@ -534,6 +546,27 @@ const SettingsScreen = () => {
             subtitle="Paste a link or scan a QR code to join a group"
             onPress={() => navigation.navigate('InviteJoin')}
           />
+
+          {hubs.length > 0 && (
+            <View style={styles.settingsItem}>
+              <View style={[styles.settingsIcon, { backgroundColor: '#6366f120' }]}>
+                <Ionicons name="eye-off-outline" size={22} color="#6366f1" />
+              </View>
+              <View style={styles.settingsItemContent}>
+                <Text style={styles.settingsItemTitle}>Group only by default</Text>
+                <Text style={styles.settingsItemSubtitle}>
+                  Keep group shares out of your own library unless turned off
+                </Text>
+              </View>
+              <Switch
+                value={groupOnlyDefault}
+                onValueChange={handleToggleGroupOnlyDefault}
+                trackColor={{ false: colors.border, true: colors.primary }}
+                thumbColor="#fff"
+                accessibilityLabel="Group only by default"
+              />
+            </View>
+          )}
         </View>
 
         {/* Settings Menu */}
