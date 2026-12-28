@@ -27,6 +27,8 @@ from urllib.parse import urlparse, urljoin
 # Ensure backend root is in sys.path (needed when run as a subprocess)
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
+from core.url_guard import BlockedURLError, check_url_host, safe_get
+
 
 # ---------------------------------------------------------------------------
 #  Prompt template
@@ -93,9 +95,17 @@ def _netloc(url: str) -> str:
     return urlparse(url).netloc.lower()
 
 
+def _hostname(url: str) -> str:
+    return (urlparse(url).hostname or "").rstrip(".").lower()
+
+
+def _matches_domain(url: str, *domains: str) -> bool:
+    host = _hostname(url)
+    return any(host == d or host.endswith("." + d) for d in domains)
+
+
 def _is_reddit(url: str) -> bool:
-    nl = _netloc(url)
-    return "reddit.com" in nl or "redd.it" in nl
+    return _matches_domain(url, "reddit.com", "redd.it")
 
 
 # Known custom-domain Medium publications (add more as needed)
@@ -109,14 +119,12 @@ _MEDIUM_CUSTOM_DOMAINS = {
 
 def _is_medium(url: str) -> bool:
     """medium.com subdomains + custom-domain Medium publications."""
-    nl = _netloc(url)
-    if "medium.com" in nl:          # covers safeti.medium.com, medium.com, etc.
-        return True
-    return nl in _MEDIUM_CUSTOM_DOMAINS
+    host = _hostname(url)
+    return _matches_domain(url, "medium.com") or host in _MEDIUM_CUSTOM_DOMAINS
 
 
 def _is_hacker_news(url: str) -> bool:
-    return "news.ycombinator.com" in _netloc(url)
+    return _matches_domain(url, "news.ycombinator.com")
 
 
 # ---------------------------------------------------------------------------
@@ -211,13 +219,11 @@ def _fetch_reddit(url: str, timeout: int) -> tuple[str, str, str] | None:
     Use Reddit's undocumented JSON API to get post + top comments.
     Works on any reddit.com/r/.../comments/... URL.
     """
-    import requests
-
     # Normalise: strip query/fragment, ensure .json suffix
     p = urlparse(url)
     clean = f"{p.scheme}://{p.netloc}{p.path.rstrip('/')}/.json"
 
-    r = requests.get(
+    r = safe_get(
         clean,
         headers={**_HEADERS, "Accept": "application/json"},
         timeout=timeout,
@@ -363,6 +369,7 @@ def _parse_proxy_page(html: str, orig_url: str) -> tuple[str, str, str]:
 def _fetch_medium(url: str, timeout: int) -> tuple[str, str, str, str, str] | None:
     # Use r.jina.ai to cleanly extract Medium articles (bypasses Cloudflare).
     import requests
+    check_url_host(url)
     try:
         print(f"    [medium] Fetching via r.jina.ai...")
         jina_url = f"https://r.jina.ai/{url}"
@@ -382,6 +389,8 @@ def _fetch_medium(url: str, timeout: int) -> tuple[str, str, str, str, str] | No
         if text and len(text) > 200:
             return title, text, image, author, post_date
         print("    [medium] r.jina.ai returned too little text")
+    except BlockedURLError:
+        raise
     except Exception as e:
         print(f"    [medium] r.jina.ai failed: {e}")
     
@@ -400,6 +409,7 @@ def _fetch_wayback(url: str, timeout: int) -> tuple[str, str, str] | None:
     import requests
     import trafilatura
 
+    check_url_host(url)
     check = f"https://archive.org/wayback/available?url={url}"
     try:
         resp = requests.get(check, timeout=10)
@@ -410,14 +420,18 @@ def _fetch_wayback(url: str, timeout: int) -> tuple[str, str, str] | None:
             return None
         wb_url = snapshot["url"]
         print(f"    [wayback] Snapshot found: {wb_url[:70]}")
+    except BlockedURLError:
+        raise
     except Exception as e:
         print(f"    [wayback] Availability check failed: {e}")
         return None
 
     try:
-        r = requests.get(wb_url, headers=_HEADERS, timeout=timeout, allow_redirects=True)
+        r = safe_get(wb_url, headers=_HEADERS, timeout=timeout, allow_redirects=True)
         r.raise_for_status()
         html = r.text
+    except BlockedURLError:
+        raise
     except Exception as e:
         print(f"    [wayback] Fetch failed: {e}")
         return None
@@ -465,14 +479,19 @@ def _fetch_newspaper(url: str, timeout: int) -> tuple[str, str, str] | None:
     except ImportError:
         return None
 
+    r = safe_get(url, headers=_HEADERS, timeout=timeout, allow_redirects=True)
+    r.raise_for_status()
+    html = r.text
+
     cfg = Config()
-    cfg.browser_user_agent = _HEADERS["User-Agent"]
-    cfg.request_timeout    = timeout
-    cfg.fetch_images       = False
-    cfg.memoize_articles   = False
+    cfg.browser_user_agent  = _HEADERS["User-Agent"]
+    cfg.request_timeout     = timeout
+    cfg.fetch_images        = False
+    cfg.follow_meta_refresh = False
+    cfg.memoize_articles    = False
 
     article = Article(url, config=cfg)
-    article.download()
+    article.download(input_html=html, ignore_read_more=True)
     article.parse()
 
     title     = article.title or ""
@@ -524,8 +543,7 @@ def _fetch_trafilatura(url: str, timeout: int) -> tuple[str, str, str] | None:
         return None
 
     # Download with our headers
-    import requests
-    r = requests.get(url, headers=_HEADERS, timeout=timeout, allow_redirects=True)
+    r = safe_get(url, headers=_HEADERS, timeout=timeout, allow_redirects=True)
     r.raise_for_status()
     html = r.text
 
@@ -571,9 +589,7 @@ def _fetch_trafilatura(url: str, timeout: int) -> tuple[str, str, str] | None:
 
 def _fetch_beautifulsoup(url: str, timeout: int) -> tuple[str, str, str]:
     """Pure BeautifulSoup fallback — always produces *something*."""
-    import requests
-
-    r = requests.get(url, headers=_HEADERS, timeout=timeout, allow_redirects=True)
+    r = safe_get(url, headers=_HEADERS, timeout=timeout, allow_redirects=True)
     r.raise_for_status()
     html = r.text
 
@@ -656,6 +672,9 @@ def fetch_page_text(url: str, timeout: int = 20) -> tuple[str, str, str, str, st
             return " ".join(words[:5000]) + "\n[... content truncated ...]"
         return "\n".join(lines)
 
+    # Reject blocked schemes, local hostnames, and literal private IPs before any strategy runs.
+    check_url_host(url)
+
     # 1 — Reddit
     if _is_reddit(url):
         print("    [fetch] Reddit JSON API")
@@ -664,6 +683,8 @@ def fetch_page_text(url: str, timeout: int = 20) -> tuple[str, str, str, str, st
             if result and result[1].strip():
                 t, txt, thumb, auth, pd = result
                 return t, _clean(txt), thumb, auth, pd
+        except BlockedURLError:
+            raise
         except Exception as e:
             print(f"    [fetch] Reddit failed: {e}")
 
@@ -675,6 +696,8 @@ def fetch_page_text(url: str, timeout: int = 20) -> tuple[str, str, str, str, st
             if result and result[1].strip():
                 t, txt, thumb, auth, pd = result
                 return t, _clean(txt), thumb, auth, pd
+        except BlockedURLError:
+            raise
         except Exception as e:
             print(f"    [fetch] All Medium proxies failed: {e}")
 
@@ -687,6 +710,8 @@ def fetch_page_text(url: str, timeout: int = 20) -> tuple[str, str, str, str, st
         if result and result[1].strip():
             t, txt, thumb, auth, pd = result
             return t, _clean(txt), thumb, auth, pd
+    except BlockedURLError:
+        raise
     except Exception as e:
         print(f"    [fetch] newspaper4k failed: {e}")
         if "403" in str(e) or "401" in str(e) or "Forbidden" in str(e):
@@ -699,6 +724,8 @@ def fetch_page_text(url: str, timeout: int = 20) -> tuple[str, str, str, str, st
         if result and result[1].strip():
             t, txt, thumb, auth, pd = result
             return t, _clean(txt), thumb, auth, pd
+    except BlockedURLError:
+        raise
     except Exception as e:
         print(f"    [fetch] trafilatura failed: {e}")
         if "403" in str(e) or "401" in str(e) or "Forbidden" in str(e):
@@ -712,6 +739,8 @@ def fetch_page_text(url: str, timeout: int = 20) -> tuple[str, str, str, str, st
             if result and result[1].strip():
                 t, txt, thumb, auth, pd = result
                 return t, _clean(txt), thumb, auth, pd
+        except BlockedURLError:
+            raise
         except Exception as e:
             print(f"    [fetch] Wayback Machine failed: {e}")
 
@@ -744,6 +773,10 @@ def analyze_webpage(url: str) -> dict:
             print(f"  🖼️  Using platform favicon: {_netloc(url)}")
         else:
             print(f"  🖼️  Thumbnail: {thumbnail[:80]}")
+    except BlockedURLError as e:
+        return {"raw_output": "", "page_title": "", "thumbnail": "",
+                "author": "", "post_date": None,
+                "error": str(e)}
     except Exception as e:
         return {"raw_output": "", "page_title": "", "thumbnail": "",
                 "author": "", "post_date": None,

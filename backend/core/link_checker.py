@@ -18,8 +18,9 @@ Returns a unified dict with:
 
 import re
 import hashlib
-import requests
 from urllib.parse import urlparse, parse_qs
+
+from core.url_guard import BlockedURLError, check_url_host, safe_get
 
 
 # ─────────────────────────────────────────────────────────────────────────────
@@ -57,16 +58,20 @@ _MOBILE_UA = (
 
 
 def _resolve_url(url: str) -> str:
-    """Follow redirects and return the final URL. Returns original on failure."""
+    """Follow redirects and return the final URL. Returns original on non-security failure."""
     headers = {"User-Agent": _MOBILE_UA}
     try:
         # GET with stream so we don't download the body, just follow redirects
-        resp = requests.get(
+        resp = safe_get(
             url, allow_redirects=True, timeout=10, stream=True,
             headers=headers,
         )
-        resp.close()
-        return resp.url
+        try:
+            return resp.url
+        finally:
+            resp.close()
+    except BlockedURLError:
+        raise
     except Exception:
         return url
 
@@ -191,6 +196,15 @@ def _validate_webpage(url: str, parsed) -> dict:
             "error": "Invalid URL — no domain found", "url": url,
         }
 
+    try:
+        check_url_host(url)
+    except BlockedURLError as e:
+        return {
+            "valid": False, "content_type": "webpage",
+            "shortcode": None, "video_id": None,
+            "error": str(e), "url": url,
+        }
+
     page_id = _make_page_id(url)
     return {
         "valid": True, "content_type": "webpage",
@@ -250,7 +264,14 @@ def validate_link(url: str) -> dict:
 
     # ── Step 2: Resolve short / redirect URLs before further validation ──
     if _is_short_url(parsed.netloc):
-        resolved = _resolve_url(url)
+        try:
+            resolved = _resolve_url(url)
+        except BlockedURLError as e:
+            return {
+                "valid": False, "content_type": "webpage",
+                "shortcode": None, "video_id": None,
+                "error": str(e), "url": url,
+            }
         if resolved != url:
             url = resolved
             try:

@@ -11,6 +11,12 @@ import sys
 import json
 import html
 import io
+from pathlib import Path
+
+# Ensure backend root is in sys.path (needed when run as a subprocess)
+sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
+
+from core.url_guard import safe_get
 
 # Force UTF-8 encoding for stdout on Windows
 if sys.platform == 'win32':
@@ -122,7 +128,7 @@ def get_caption(url):
         }
         
         # Make request
-        response = requests.get(url, headers=headers, timeout=15)
+        response = safe_get(url, headers=headers, timeout=15)
         
         if response.status_code != 200:
             return f"❌ Error: Unable to fetch post (Status code: {response.status_code})"
