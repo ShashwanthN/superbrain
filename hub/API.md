@@ -100,6 +100,8 @@ At most 100 members per group and 50 groups per person (409 `group_full`, 409 `t
 
 - Requests last 14 days, invites 7. An invite stops working when its creator leaves.
 - Someone the owner removed can only come back through a request from the owner.
+  If their profile is private, they have to make it public first.
+- A block hides you from search and stops requests between you. It doesn't keep the other person out of a group they have an invite link for.
 - `GET /i/{code}` (not under `/v1`) is the link people share: a small page naming the group, with a button to `superbrain://invite?hub=<origin>&code=<code>`.
 
 ## Images

@@ -1,0 +1,7 @@
+alembic
+fastapi
+pillow
+psycopg[binary]
+python-multipart
+sqlalchemy
+uvicorn
