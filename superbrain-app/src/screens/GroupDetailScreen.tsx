@@ -1104,6 +1104,11 @@ const GroupDetailScreen = ({ navigation, route }: Props) => {
             <Text style={styles.leaveMessage}>
               You will lose access to this group on this phone. Posts you saved to your own brain stay there.
             </Text>
+            {group && myId && group.members.length > 1 && group.hosts.every(h => h.person === myId) && (
+              <Text style={[styles.leaveMessage, { color: colors.warning }]}>
+                Only your server hosts this group. If you leave, it is gone for everyone. Ask a friend to host it first to keep it.
+              </Text>
+            )}
             <TouchableOpacity
               style={styles.checkRow}
               onPress={() => setAlsoDeleteShares(prev => !prev)}
