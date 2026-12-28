@@ -50,7 +50,7 @@
         <category android:name="android.intent.category.DEFAULT"/>
       </intent-filter>
     </activity>
-    <activity android:name=".ShareActivity" android:theme="@android:style/Theme.Translucent.NoTitleBar" android:exported="true" android:noHistory="true">
+    <activity android:name=".ShareActivity" android:theme="@android:style/Theme.Translucent.NoTitleBar" android:exported="true" android:noHistory="true" android:taskAffinity="">
       <intent-filter>
         <action android:name="android.intent.action.SEND"/>
         <data android:mimeType="text/plain"/>

@@ -34,6 +34,7 @@ import { parseDeepLink, ParsedDeepLink } from './src/services/hubAddress';
 import hubsService from './src/services/hubs';
 import localDb from './src/services/localDb';
 import outboxBridge from './src/services/outboxBridge';
+import { noteOpenedBy } from './src/services/shareLink';
 import * as Notifications from 'expo-notifications';
 import { scheduleWatchLaterNotification, handleMarkAsWatched } from './src/services/notificationService';
 import { Post, Collection } from './src/types';
@@ -45,7 +46,8 @@ export type RootStackParamList = {
   Settings: undefined;
   PostDetail: { post: Post };
   CollectionDetail: { collection: Collection };
-  ShareHandler: { url?: string };
+  /** `share` differs each time, so sharing the same link again starts over. */
+  ShareHandler: { url?: string; share?: number };
   FailedAnalysis: undefined;
   RetryQueue: undefined;
   AIProvider: undefined;
@@ -74,7 +76,7 @@ export default function App() {
       return;
     }
     if (parsed.type === 'share') {
-      navigationRef.current.navigate('ShareHandler', { url: parsed.url ?? undefined });
+      navigationRef.current.navigate('ShareHandler', { url: parsed.url ?? undefined, share: Date.now() });
     } else if (parsed.type === 'invite') {
       navigationRef.current.navigate('InviteJoin', {
         hubOrigin: parsed.hubOrigin,
@@ -189,6 +191,7 @@ export default function App() {
       // Check for share intent or group invite FIRST (exact matching)
       const url = await Linking.getInitialURL();
       console.log('App.tsx - Initial URL:', url);
+      noteOpenedBy(url);
       
       if (url) {
         console.log('App.tsx - URL DETECTED:', url);

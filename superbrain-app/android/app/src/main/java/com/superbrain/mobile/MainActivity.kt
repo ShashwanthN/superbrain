@@ -18,7 +18,19 @@ class MainActivity : ReactActivity() {
     // coloring the background, status bar, and navigation bar.
     // This is required for expo-splash-screen.
     setTheme(R.style.AppTheme);
+    // Android rebuilds a killed app's screen, or reopens it from Recents, with the link that
+    // opened it last time. That one was dealt with then.
+    val fromHistory = intent.flags and Intent.FLAG_ACTIVITY_LAUNCHED_FROM_HISTORY != 0
+    if (savedInstanceState != null || fromHistory) {
+      intent = Intent(Intent.ACTION_MAIN).setClass(this, MainActivity::class.java)
+    }
     super.onCreate(null)
+  }
+
+  override fun onNewIntent(intent: Intent) {
+    // JavaScript may not be listening yet; it then asks for the activity's own intent
+    setIntent(intent)
+    super.onNewIntent(intent)
   }
 
   /**

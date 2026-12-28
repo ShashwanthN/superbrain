@@ -14,6 +14,14 @@ Linking.addEventListener('url', ({ url }) => {
   lastShared = sharedTextFromDeepLink(url) ?? lastShared;
 });
 
+/**
+ * Call with the link the app was opened by, whenever it opens. Android can keep this code
+ * running after the app closes, so what is remembered here may be from the share before.
+ */
+export function noteOpenedBy(url: string | null): void {
+  lastShared = url ? sharedTextFromDeepLink(url) : null;
+}
+
 /** The text of the most recent share, or null if the app was not opened by one. */
 export async function latestSharedText(): Promise<string | null> {
   if (lastShared) return lastShared;

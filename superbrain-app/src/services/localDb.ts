@@ -30,15 +30,28 @@ import type { ChangesPlan } from './groupLogic';
 
 const DB_NAME = 'superbrain_local.db';
 
-let _db: SQLite.SQLiteDatabase | null = null;
+let _db: Promise<SQLite.SQLiteDatabase> | null = null;
 
 // ─── Database lifecycle ────────────────────────────────────────────
 
-async function getDb(): Promise<SQLite.SQLiteDatabase> {
-  if (_db) return _db;
-  _db = await SQLite.openDatabaseAsync(DB_NAME);
-  await _db.execAsync('PRAGMA journal_mode = WAL;');
-  await createTables(_db);
+async function openDb(): Promise<SQLite.SQLiteDatabase> {
+  const db = await SQLite.openDatabaseAsync(DB_NAME);
+  await db.execAsync('PRAGMA journal_mode = WAL;');
+  await createTables(db);
+  return db;
+}
+
+/**
+ * Opened once, however many callers ask at the same time. A second handle would share the
+ * native connection, and close it for everyone when it is garbage collected.
+ */
+function getDb(): Promise<SQLite.SQLiteDatabase> {
+  if (!_db) {
+    _db = openDb().catch(error => {
+      _db = null; // try again next time
+      throw error;
+    });
+  }
   return _db;
 }
 

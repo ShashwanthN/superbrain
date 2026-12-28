@@ -125,7 +125,7 @@ const ShareHandlerScreen = ({ route, navigation }: Props) => {
 
   useEffect(() => {
     getSharedUrl();
-  }, [route.params?.url]);
+  }, [route.params?.url, route.params?.share]);
 
   const getSharedUrl = async () => {
     clearExitTimer();
@@ -411,29 +411,35 @@ const ShareHandlerScreen = ({ route, navigation }: Props) => {
         ? (collectionOverride !== undefined ? collectionOverride : selectedCollectionId)
         : null;
 
-      const existingLocal = await localDb.getPost(shortcode);
-      // A placeholder counts: it is an earlier save, still being analysed
+      // A placeholder counts: it is an earlier save, still being analysed. If the phone's
+      // copy can't be read, assume so: undo must never delete an earlier save.
+      const existingLocal = await localDb.getPost(shortcode).catch(() => undefined);
       const hadBefore = existingLocal !== null;
 
       let addedCollectionId: string | null = null;
       const placeholderPost: Post = { ...post, processing: true };
 
       if (savePersonal) {
-        if (!hadBefore) {
-          await postsCache.savePosts([placeholderPost]);
-        }
-        await postsCache.removeFailed(shortcode);
-        await postsCache.markAsAnalyzing(shortcode);
+        try {
+          if (!hadBefore) {
+            await postsCache.savePosts([placeholderPost]);
+          }
+          await postsCache.removeFailed(shortcode);
+          await postsCache.markAsAnalyzing(shortcode);
 
-        if (chosenCollection) {
-          const existingIds = await collectionsService.getCollectionPosts(chosenCollection);
-          if (!existingIds.includes(shortcode)) {
-            await collectionsService.addPostToCollection(chosenCollection, shortcode);
-            addedCollectionId = chosenCollection;
+          if (chosenCollection) {
+            const existingIds = await collectionsService.getCollectionPosts(chosenCollection);
+            if (!existingIds.includes(shortcode)) {
+              await collectionsService.addPostToCollection(chosenCollection, shortcode);
+              addedCollectionId = chosenCollection;
+            }
+            if (chosenCollection === 'default_watch_later') {
+              sendImmediateWatchLaterNotification(placeholderPost).catch(() => {});
+            }
           }
-          if (chosenCollection === 'default_watch_later') {
-            sendImmediateWatchLaterNotification(placeholderPost).catch(() => {});
-          }
+        } catch (err) {
+          // What the phone shows meanwhile: never a reason not to send the link
+          console.error('Error adding the placeholder:', err);
         }
       }
 
@@ -510,7 +516,7 @@ const ShareHandlerScreen = ({ route, navigation }: Props) => {
         undone: false,
       });
 
-      const delayMs = hasGroupsSection || selectedGroups.length > 0 ? 3500 : 600;
+      const delayMs = hasGroupsSection || selectedGroups.length > 0 ? 5000 : 600;
       exitTimerRef.current = setTimeout(() => {
         BackHandler.exitApp();
       }, delayMs);
