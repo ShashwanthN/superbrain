@@ -684,7 +684,9 @@ def main():
         # Import the downloader function
         from instagram.instagram_downloader import download_instagram_content, RetryableDownloadError
         
-        download_result = download_instagram_content(instagram_url)
+        # A link only others in a group shared is fetched without our logins
+        download_result = download_instagram_content(
+            instagram_url, anonymous=os.environ.get("SUPERBRAIN_ANONYMOUS") == "1")
         
         if download_result is None:
             print("❌ Download failed!")

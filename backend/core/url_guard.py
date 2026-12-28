@@ -7,6 +7,7 @@ Provides:
   - is_public_ip(addr) -> bool
   - check_url_host(url) -> None
   - safe_get(url, **kwargs) -> requests.Response
+  - public_session() -> requests.Session
 """
 
 import ipaddress
@@ -340,6 +341,11 @@ class _SafeSession(requests.Session):
     def send(self, request, **kwargs):
         check_url_host(request.url)
         return super().send(request, **kwargs)
+
+
+def public_session() -> requests.Session:
+    """A session that only reaches public addresses, without proxies from the environment."""
+    return _SafeSession()
 
 
 def safe_get(url: str, **kwargs) -> requests.Response:

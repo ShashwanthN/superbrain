@@ -32,6 +32,8 @@ BASE_DIR    = Path(__file__).parent.resolve()
 VENV_DIR    = BASE_DIR / ".venv"
 API_KEYS    = BASE_DIR / "config" / ".api_keys"
 TOKEN_FILE  = Path(os.getenv("TOKEN_FILE", str(BASE_DIR / "token.txt")))  # as in api.py
+# The server reads the tunnel's address from here, for groups (groups/config.py)
+PUBLIC_ADDRESS_FILE = Path(os.getenv("PUBLIC_ADDRESS_FILE", str(BASE_DIR / "config" / "public_address")))
 SETUP_DONE  = BASE_DIR / ".setup_done"
 
 IS_WINDOWS  = platform.system() == "Windows"
@@ -1191,6 +1193,17 @@ def _display_connect_qr(url: str, token: str):
     info("Use the server URL and Access Token shown below to connect manually.")
 
 
+def _write_public_address(url: str | None):
+    """Tell the server its tunnel's address, or that it has none."""
+    try:
+        if url:
+            PUBLIC_ADDRESS_FILE.parent.mkdir(parents=True, exist_ok=True)
+            PUBLIC_ADDRESS_FILE.write_text(url + "\n", encoding="utf-8")
+        else:
+            PUBLIC_ADDRESS_FILE.unlink(missing_ok=True)
+    except OSError as e:
+        warn(f"Could not record the public address: {e}")
+
 def launch_backend():
     h1("Launching SuperBrain Backend")
 
@@ -1372,10 +1385,13 @@ def launch_backend():
 """)
 
     os.chdir(BASE_DIR)
+    _write_public_address(public_url)
     try:
         subprocess.run([str(VENV_PYTHON), "-m", "uvicorn", "api:app", "--host", "0.0.0.0", "--port", str(PORT), "--reload"], check=True)
     except KeyboardInterrupt:
         pass
+    finally:
+        _write_public_address(None)  # the tunnel goes with us
 
 # ══════════════════════════════════════════════════════════════════════════════
 # Main

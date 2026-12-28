@@ -130,13 +130,15 @@ def reset_api_token():
 def reset_database():
     h1("Reset — Database")
     warn("This permanently deletes ALL saved posts, collections, and analysis data.")
+    warn("Groups hosted here are deleted too; their other hosts keep their copies.")
     warn("This action CANNOT be undone.")
     nl()
     confirm = input(f"  Type {BOLD}DELETE{RESET} to confirm: ").strip()
     if confirm != "DELETE":
         info("Skipped.")
         return
-    for pat in ["superbrain.db", "superbrain.db-shm", "superbrain.db-wal"]:
+    for pat in ["superbrain.db", "superbrain.db-shm", "superbrain.db-wal",
+                    "groups.db", "groups.db-shm", "groups.db-wal"]:
         _remove_file(BASE_DIR / pat, pat)
     ok("Database wiped. A fresh one will be created on next server start.")
 
@@ -235,10 +237,13 @@ def full_reset():
     ]:
         _remove_file(path, label)
 
-    for pat in ["superbrain.db", "superbrain.db-shm", "superbrain.db-wal"]:
+    for pat in ["superbrain.db", "superbrain.db-shm", "superbrain.db-wal",
+                    "groups.db", "groups.db-shm", "groups.db-wal"]:
         _remove_file(BASE_DIR / pat, pat)
 
     _remove_file(INSTA_SESS, "Instagram session")
+    _remove_file(BASE_DIR / "config" / "server.key", "Group hosting key (config/server.key)")
+    _remove_file(BASE_DIR / "config" / "public_address", "Public address (config/public_address)")
     _remove_dir(TEMP_DIR, "temp/")
     _remove_dir(VENV_DIR, ".venv/")
     reset_setup_flag()

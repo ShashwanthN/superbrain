@@ -99,6 +99,9 @@ class Database:
         except sqlite3.OperationalError:
             pass
 
+        # Migration: the separate hub is gone; groups are hosted by this server
+        self._drop_hub_link()
+
         # Migration: add retry columns to processing_queue
         for _col, _dflt in [
             ("retry_after",  "TEXT"),
@@ -107,7 +110,8 @@ class Database:
             ("content_type", "TEXT"),
             ("claim",        "TEXT"),                # who is analysing it
             ("force",        "INTEGER DEFAULT 0"),   # redo a cached post
-            ("hub_only",     "INTEGER DEFAULT 0"),   # only a hub asked for it
+            ("group_only",   "INTEGER DEFAULT 0"),   # only a group asked for it
+            ("anonymous",    "INTEGER DEFAULT 0"),   # without the owner's logins
             ("original_only", "INTEGER DEFAULT 0"),  # keep the owner's text, save ai_original
         ]:
             try:
@@ -159,29 +163,29 @@ class Database:
             self._conn.execute("UPDATE analyses SET ai_original = '' WHERE updated_at > analyzed_at")
             self._conn.commit()
 
-        # Links to hubs, and the jobs taken from them
+        # Links the groups hosted here want analysed (groups/analysis.py)
         self._conn.executescript("""
-            CREATE TABLE IF NOT EXISTS hub_links (
-                origin       TEXT PRIMARY KEY,
-                name         TEXT,
-                server_id    TEXT,
-                key          TEXT,
-                status       TEXT DEFAULT 'ok',
-                last_contact TEXT
-            );
-            CREATE TABLE IF NOT EXISTS hub_jobs (
-                origin      TEXT,
-                job_id      TEXT,
+            CREATE TABLE IF NOT EXISTS group_jobs (
+                gid         TEXT,
+                link_id     TEXT,
                 url         TEXT,
                 shortcode   TEXT,
-                deadline    REAL,
+                own         INTEGER DEFAULT 0,
                 fail_reason TEXT,
-                retry       INTEGER,
+                transient   INTEGER DEFAULT 0,
                 retry_after INTEGER,
-                PRIMARY KEY (origin, job_id)
+                PRIMARY KEY (gid, link_id)
             );
         """)
         self._conn.commit()
+
+        # Migration: whether an analysis may hold what only the owner's login
+        # can see, or came from elsewhere. NULL: from before this was noted.
+        try:
+            self._conn.execute("ALTER TABLE analyses ADD COLUMN private_source INTEGER")
+            self._conn.commit()
+        except sqlite3.OperationalError:
+            pass
 
         # Collections table
         self._conn.executescript("""
@@ -226,6 +230,19 @@ class Database:
         """)
         self._conn.commit()
 
+    def _drop_hub_link(self):
+        """Rename what stays, and drop the hub's keys and jobs."""
+        columns = {r["name"] for r in self._conn.execute("PRAGMA table_info(processing_queue)")}
+        if "hub_only" not in columns:
+            return
+        self._conn.execute("PRAGMA secure_delete = ON")  # the hubs' keys
+        self._conn.execute("BEGIN IMMEDIATE")
+        self._conn.execute("DELETE FROM processing_queue WHERE hub_only = 1")
+        self._conn.execute("ALTER TABLE processing_queue RENAME COLUMN hub_only TO group_only")
+        self._conn.execute("DROP TABLE IF EXISTS hub_links")
+        self._conn.execute("DROP TABLE IF EXISTS hub_jobs")
+        self._conn.commit()
+
     # ------------------------------------------------------------------
     # Helpers
     # ------------------------------------------------------------------
@@ -255,6 +272,7 @@ class Database:
         for post in posts:
             post.pop("in_library", None)
             post.pop("ai_original", None)
+            post.pop("private_source", None)
         return posts
     
     # ------------------------------------------------------------------
@@ -289,7 +307,7 @@ class Database:
         With self.claim set, nothing is saved once the claim is lost (the post
         was deleted or the link handed to another process).
 
-        A new record is in the library unless only a hub asked for it. A redo
+        A new record is in the library unless only a group asked for it. A redo
         made to learn the AI's original text only fills in ai_original.
         """
         if not self.is_connected():
@@ -299,21 +317,24 @@ class Database:
             print(f"📝 Saving to database with shortcode: {shortcode}")
             now = datetime.utcnow().isoformat()
             tags_json = json.dumps(tags if isinstance(tags, list) else tags.split())
+            # Only Instagram is fetched with a login
+            private = int(content_type == "instagram" and os.environ.get("SUPERBRAIN_ANONYMOUS") != "1")
 
             written = self._conn.execute("""
-                UPDATE analyses SET ai_original = ?
+                UPDATE analyses SET ai_original = ?, private_source = ?
                 WHERE shortcode = ? AND EXISTS (SELECT 1 FROM processing_queue
                     WHERE shortcode = ? AND original_only = 1 AND claim = ?)
             """, (json.dumps({"title": title, "summary": summary, "tags": tags_json,
                               "category": category}),
-                  shortcode, shortcode, self.claim)).rowcount
+                  private, shortcode, shortcode, self.claim)).rowcount
             written = written or self._conn.execute("""
                 INSERT INTO analyses
                     (shortcode, url, username, content_type, analyzed_at, updated_at, post_date, likes,
                      thumbnail, title, summary, tags, music, category,
-                     visual_analysis, audio_transcription, text_analysis, ai_original, in_library)
-                SELECT ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?,
-                    NOT EXISTS (SELECT 1 FROM processing_queue WHERE shortcode = ? AND hub_only = 1)
+                     visual_analysis, audio_transcription, text_analysis, ai_original, private_source,
+                     in_library)
+                SELECT ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?,
+                    NOT EXISTS (SELECT 1 FROM processing_queue WHERE shortcode = ? AND group_only = 1)
                 WHERE ? IS NULL OR EXISTS
                     (SELECT 1 FROM processing_queue WHERE shortcode = ? AND claim = ?)
                 ON CONFLICT(shortcode) DO UPDATE SET
@@ -334,10 +355,11 @@ class Database:
                     audio_transcription = excluded.audio_transcription,
                     text_analysis       = excluded.text_analysis,
                     ai_original         = excluded.ai_original,
+                    private_source      = excluded.private_source,
                     in_library          = MAX(analyses.in_library, excluded.in_library)
             """, (shortcode, url, username, content_type, now, now, post_date, likes,
                   thumbnail, title, summary, tags_json, music, category,
-                  visual_analysis, audio_transcription, text_analysis, ai_original,
+                  visual_analysis, audio_transcription, text_analysis, ai_original, private,
                   shortcode, self.claim, shortcode, self.claim)).rowcount
             if written and self.claim:
                 # The redo is done, even if this process stops before the row is removed
@@ -535,6 +557,7 @@ class Database:
             posts = [self._row_to_dict(r) for r in cur.fetchall()]
             for post in posts:
                 post.pop("in_library", None)  # ai_original stays, so import keeps edits known
+                post.pop("private_source", None)
             return posts
         except Exception as e:
             print(f"[WARNING]  Error getting all posts for export: {e}")
@@ -620,7 +643,7 @@ class Database:
             cur.execute("""
                 SELECT shortcode, url, content_type, reason, attempts, retry_after
                 FROM processing_queue
-                WHERE status = 'retry' AND retry_after <= ? AND hub_only = 0
+                WHERE status = 'retry' AND retry_after <= ? AND group_only = 0
                 ORDER BY retry_after
             """, (now,))
             return [
@@ -648,7 +671,7 @@ class Database:
                 SELECT shortcode, url, content_type, reason, attempts,
                        retry_after, added_at
                 FROM processing_queue
-                WHERE status = 'retry' AND hub_only = 0
+                WHERE status = 'retry' AND group_only = 0
                 ORDER BY retry_after
             """)
             return [dict(r) for r in cur.fetchall()]
@@ -683,7 +706,7 @@ class Database:
                     (shortcode, url, status, position, added_at, updated_at, force)
                 VALUES (?, ?, 'queued',
                     (SELECT COALESCE(MAX(position), 0) + 1 FROM processing_queue
-                     WHERE status = 'queued' AND hub_only = 0),
+                     WHERE status = 'queued' AND group_only = 0),
                     ?, ?, ?)
                 ON CONFLICT(shortcode) DO UPDATE SET
                     url        = excluded.url,
@@ -692,7 +715,8 @@ class Database:
                     updated_at = excluded.updated_at,
                     claim      = NULL,
                     force      = MAX(processing_queue.force, excluded.force),
-                    hub_only   = 0,
+                    group_only = 0,
+                    anonymous  = 0,
                     original_only = 0
                 WHERE processing_queue.status != 'processing'
             """, (shortcode, url, now, now, int(force))).rowcount
@@ -705,13 +729,13 @@ class Database:
             return -1
 
     def next_queued(self):
-        """The item to analyse next, or None. Personal saves go before hub jobs."""
+        """The item to analyse next, or None. Personal saves, then own group links, then others'."""
         if not self.is_connected():
             return None
         try:
             row = self._conn.execute(
                 "SELECT shortcode, url FROM processing_queue "
-                "WHERE status = 'queued' ORDER BY hub_only, position LIMIT 1"
+                "WHERE status = 'queued' ORDER BY group_only, anonymous, position LIMIT 1"
             ).fetchone()
             return dict(row) if row else None
         except Exception as e:
@@ -726,7 +750,7 @@ class Database:
             cur = self._conn.cursor()
             cur.execute(
                 "SELECT shortcode, url, position FROM processing_queue "
-                "WHERE status = 'queued' AND hub_only = 0 ORDER BY position"
+                "WHERE status = 'queued' AND group_only = 0 ORDER BY position"
             )
             return [
                 {"shortcode": r["shortcode"], "url": r["url"], "position": r["position"]}
@@ -736,15 +760,15 @@ class Database:
             print(f"[WARNING]  Error getting queue: {e}")
             return []
 
-    def get_processing(self, include_hub=False):
+    def get_processing(self, include_group=False):
         """Return list of shortcodes currently being processed."""
         if not self.is_connected():
             return []
         try:
             cur = self._conn.cursor()
             cur.execute(
-                "SELECT shortcode FROM processing_queue WHERE status = 'processing' AND (? OR hub_only = 0)",
-                (int(include_hub),)
+                "SELECT shortcode FROM processing_queue WHERE status = 'processing' AND (? OR group_only = 0)",
+                (int(include_group),)
             )
             return [r["shortcode"] for r in cur.fetchall()]
         except Exception as e:
@@ -786,11 +810,13 @@ class Database:
                     updated_at = excluded.updated_at,
                     claim      = excluded.claim,
                     force      = MAX(processing_queue.force, excluded.force),
-                    hub_only   = CASE WHEN ? THEN processing_queue.hub_only ELSE 0 END,
+                    group_only = CASE WHEN ? THEN processing_queue.group_only ELSE 0 END,
+                    anonymous  = CASE WHEN ? THEN processing_queue.anonymous ELSE 0 END,
                     original_only = CASE WHEN ? THEN processing_queue.original_only ELSE 0 END
                 WHERE processing_queue.status != 'processing'
             """, (shortcode, url, now, now, now, claim, int(force), max_concurrent,
-                  int(queued_only), shortcode, int(queued_only), int(queued_only))).rowcount
+                  int(queued_only), shortcode, int(queued_only), int(queued_only),
+                  int(queued_only))).rowcount
             self._conn.commit()
             return claim if claimed > 0 else None
         except Exception as e:
@@ -875,11 +901,11 @@ class Database:
             return 0
     
     def _renumber_queue(self, order):
-        """Count positions from 1, personal saves and hub jobs each on their own."""
-        for hub_only in (0, 1):
+        """Count positions from 1, personal saves and group links each on their own."""
+        for group_only in (0, 1):
             rows = self._conn.execute(
                 "SELECT shortcode FROM processing_queue "
-                f"WHERE status = 'queued' AND hub_only = ? ORDER BY {order}", (hub_only,)
+                f"WHERE status = 'queued' AND group_only = ? ORDER BY {order}", (group_only,)
             ).fetchall()
             for idx, item in enumerate(rows, 1):
                 self._conn.execute(
@@ -893,7 +919,7 @@ class Database:
     # ------------------------------------------------------------------
 
     def claim_for_owner(self, shortcode, force=False):
-        """The owner wants this link: a waiting or running hub job for it becomes theirs.
+        """The owner wants this link: a waiting or running group row for it becomes theirs.
 
         A running redo that only learns the AI's original is left alone unless
         the owner forces a new analysis, so it can't replace their edited text.
@@ -901,13 +927,14 @@ class Database:
         with self._conn:
             self._conn.execute("""
                 UPDATE processing_queue SET
-                    position = CASE WHEN hub_only = 1 AND status = 'queued'
+                    position = CASE WHEN group_only = 1 AND status = 'queued'
                         THEN (SELECT COALESCE(MAX(position), 0) + 1 FROM processing_queue
-                              WHERE status = 'queued' AND hub_only = 0)
+                              WHERE status = 'queued' AND group_only = 0)
                         ELSE position END,
-                    force = CASE WHEN ? AND (status != 'processing' OR hub_only = 1)
+                    force = CASE WHEN ? AND (status != 'processing' OR group_only = 1)
                         THEN 1 ELSE force END,
-                    hub_only = 0,
+                    group_only = 0,
+                    anonymous = 0,
                     original_only = 0
                 WHERE shortcode = ? AND (? OR original_only = 0
                     OR NOT EXISTS (SELECT 1 FROM analyses WHERE shortcode = ?))
@@ -918,12 +945,12 @@ class Database:
         return self._conn.execute(
             "SELECT EXISTS (SELECT 1 FROM analyses "
             "               WHERE shortcode = ? AND in_library = 1 AND is_hidden = 0) "
-            "OR EXISTS (SELECT 1 FROM processing_queue WHERE shortcode = ? AND hub_only = 0)",
+            "OR EXISTS (SELECT 1 FROM processing_queue WHERE shortcode = ? AND group_only = 0)",
             (shortcode, shortcode)
         ).fetchone()[0] == 1
 
     def save_to_library(self, shortcode, force=False):
-        """A personal save: claim any hub job, and mark an analysis we already have."""
+        """A personal save: claim any group row, and mark an analysis we already have."""
         self.claim_for_owner(shortcode, force)  # first, so a result saved now is marked too
         now = datetime.utcnow().isoformat()
         with self._conn:
@@ -943,105 +970,56 @@ class Database:
                 INSERT INTO analyses
                     (shortcode, url, username, content_type, analyzed_at, updated_at, thumbnail,
                      title, summary, tags, music, category, visual_analysis,
-                     audio_transcription, text_analysis, ai_original, in_library)
-                VALUES (?, ?, '', ?, ?, ?, ?, ?, ?, ?, '', ?, '', '', '', ?, 1)
+                     audio_transcription, text_analysis, ai_original, private_source, in_library)
+                VALUES (?, ?, '', ?, ?, ?, ?, ?, ?, ?, '', ?, '', '', '', ?, 1, 1)
                 ON CONFLICT(shortcode) DO NOTHING
             """, (shortcode, url, content_type, now, now, thumbnail, title, summary,
                   json.dumps(tags), category, "" if unknown else None)).rowcount
             if added:
-                # A hub job already waiting or running must not replace this text
+                # A group row already waiting or running must not replace this text
                 self._conn.execute(
                     "UPDATE processing_queue SET original_only = 1, "
                     "force = CASE WHEN ? THEN 1 ELSE force END "
-                    "WHERE shortcode = ? AND hub_only = 1", (int(unknown), shortcode)
+                    "WHERE shortcode = ? AND group_only = 1", (int(unknown), shortcode)
                 )
                 self._conn.execute("DELETE FROM deleted_log WHERE shortcode = ?", (shortcode,))
         return bool(added)
 
     # ------------------------------------------------------------------
-    # Hubs: links and jobs. These raise on database errors.
+    # Groups hosted here: links to analyse. These raise on database errors.
     # ------------------------------------------------------------------
 
-    def hub_links(self):
-        """Every linked hub, keys included: never send these to a client as they are."""
-        return [dict(r) for r in self._conn.execute("SELECT * FROM hub_links ORDER BY origin")]
+    def group_jobs(self):
+        return [dict(r) for r in self._conn.execute("SELECT * FROM group_jobs ORDER BY gid, link_id")]
 
-    def put_hub_link(self, origin, name, server_id, key):
-        old = self._conn.execute("SELECT key FROM hub_links WHERE origin = ?", (origin,)).fetchone()
-        if old and old["key"] != key:
-            self.remove_hub_link(origin)  # its jobs belong to the old server
+    def add_group_job(self, gid, link_id, url, own):
         with self._conn:
-            self._conn.execute("""
-                INSERT INTO hub_links (origin, name, server_id, key, status)
-                VALUES (?, ?, ?, ?, 'ok')
-                ON CONFLICT(origin) DO UPDATE SET
-                    name = excluded.name, server_id = excluded.server_id, status = 'ok'
-            """, (origin, name, server_id, key))
+            self._conn.execute("INSERT OR IGNORE INTO group_jobs (gid, link_id, url, own) VALUES (?, ?, ?, ?)",
+                               (gid, link_id, url, int(own)))
 
-    def remove_hub_link(self, origin):
-        with self._conn:
-            self._drop_jobs_of(origin)
-            self._conn.execute("DELETE FROM hub_links WHERE origin = ?", (origin,))
-
-    def revoke_hub_link(self, origin, key):
-        with self._conn:
-            if self._conn.execute(
-                "UPDATE hub_links SET status = 'revoked' WHERE origin = ? AND key = ?", (origin, key)
-            ).rowcount:
-                self._drop_jobs_of(origin)
-
-    def _drop_jobs_of(self, origin):
-        """Forget a hub's jobs and stop the analyses nobody else wants."""
-        codes = [r["shortcode"] for r in self._conn.execute(
-            "SELECT shortcode FROM hub_jobs WHERE origin = ?", (origin,))]
-        self._conn.execute("DELETE FROM hub_jobs WHERE origin = ?", (origin,))
-        for shortcode in codes:
-            # A running analysis notices its row is gone and stops
-            self._conn.execute(
-                "DELETE FROM processing_queue WHERE shortcode = ? AND hub_only = 1 "
-                "AND NOT EXISTS (SELECT 1 FROM hub_jobs WHERE shortcode = ?)",
-                (shortcode, shortcode))
-
-    def set_hub_status(self, origin, key, status):
-        """'ok' also records the contact."""
-        contact = datetime.utcnow().isoformat() + "Z" if status == "ok" else None
-        with self._conn:
-            self._conn.execute(
-                "UPDATE hub_links SET status = ?, last_contact = COALESCE(?, last_contact) "
-                "WHERE origin = ? AND key = ? AND status != 'revoked'",
-                (status, contact, origin, key))
-
-    def hub_jobs(self, origin):
-        return [dict(r) for r in self._conn.execute(
-            "SELECT * FROM hub_jobs WHERE origin = ?", (origin,))]
-
-    def add_hub_job(self, origin, key, job_id, url, deadline):
-        """Keep a claimed job, unless the hub was unlinked or re-linked meanwhile."""
-        with self._conn:
-            self._conn.execute("""
-                INSERT OR REPLACE INTO hub_jobs (origin, job_id, url, deadline)
-                SELECT ?, ?, ?, ?
-                WHERE EXISTS (SELECT 1 FROM hub_links WHERE origin = ? AND key = ?)
-            """, (origin, job_id, url, deadline, origin, key))
-
-    def update_hub_job(self, origin, job_id, **fields):
+    def update_group_job(self, gid, link_id, **fields):
         names = ", ".join(f"{k} = ?" for k in fields)
         with self._conn:
-            self._conn.execute(f"UPDATE hub_jobs SET {names} WHERE origin = ? AND job_id = ?",
-                               (*fields.values(), origin, job_id))
+            self._conn.execute(f"UPDATE group_jobs SET {names} WHERE gid = ? AND link_id = ?",
+                               (*fields.values(), gid, link_id))
 
-    def remove_hub_job(self, origin, job_id):
+    def remove_group_job(self, gid, link_id):
         with self._conn:
-            self._conn.execute("DELETE FROM hub_jobs WHERE origin = ? AND job_id = ?",
-                               (origin, job_id))
+            self._conn.execute("DELETE FROM group_jobs WHERE gid = ? AND link_id = ?", (gid, link_id))
+
+    def drop_group_jobs(self, gid):
+        """Forget a group's jobs and stop the analyses nobody else wants."""
+        with self._conn:
+            self._conn.execute("DELETE FROM group_jobs WHERE gid = ?", (gid,))
+        self.drop_orphan_group_rows(running=True)
 
     def queue_is_idle(self):
         return self._conn.execute(
             "SELECT 1 FROM processing_queue WHERE status IN ('queued', 'processing') LIMIT 1"
         ).fetchone() is None
 
-    def add_hub_row(self, origin, job_id, shortcode, url):
-        """Queue a hub job's link, unless it is queued already, has failed or needs no analysis.
+    def add_group_row(self, gid, link_id, shortcode, url):
+        """Queue a group's link, unless it is queued already, has failed or needs no analysis.
 
         With a cached post whose original text is unknown, the run only learns it.
         """
@@ -1050,53 +1028,78 @@ class Database:
             self._conn.execute("""
                 INSERT INTO processing_queue
                     (shortcode, url, status, position, added_at, updated_at,
-                     hub_only, original_only, force)
+                     group_only, anonymous, original_only, force)
                 SELECT ?, ?, 'queued',
                     (SELECT COALESCE(MAX(position), 0) + 1 FROM processing_queue
-                     WHERE status = 'queued' AND hub_only = 1),
-                    ?, ?, 1, had, had
+                     WHERE status = 'queued' AND group_only = 1),
+                    ?, ?, 1,
+                    NOT EXISTS (SELECT 1 FROM group_jobs WHERE shortcode = ? AND own = 1),
+                    had, had
                 FROM (SELECT EXISTS (SELECT 1 FROM analyses WHERE shortcode = ?) AS had)
-                WHERE EXISTS (SELECT 1 FROM hub_jobs
-                        WHERE origin = ? AND job_id = ? AND fail_reason IS NULL)
+                WHERE EXISTS (SELECT 1 FROM group_jobs
+                        WHERE gid = ? AND link_id = ? AND fail_reason IS NULL)
                   AND NOT EXISTS (SELECT 1 FROM analyses
                         WHERE shortcode = ? AND ai_original IS NOT '')
                 ON CONFLICT(shortcode) DO NOTHING
-            """, (shortcode, url, now, now, shortcode, origin, job_id, shortcode))
+            """, (shortcode, url, now, now, shortcode, shortcode, gid, link_id, shortcode))
 
-    def fail_hub_row(self, shortcode, reason, retry_after, claim=None):
-        """A hub-only analysis failed: the hub owns the retries, so it leaves the queue.
+    def mark_anonymous_group_rows(self):
+        """The owner's logins are only for links the owner shared."""
+        with self._conn:
+            self._conn.execute("""
+                UPDATE processing_queue SET anonymous = NOT EXISTS
+                    (SELECT 1 FROM group_jobs j WHERE j.shortcode = processing_queue.shortcode AND j.own = 1)
+                WHERE group_only = 1 AND status != 'processing'
+            """)
 
-        False if the row is not hub-only (the owner saved the link meanwhile)
+    def fail_group_row(self, shortcode, reason, retry_after, claim=None, transient=False):
+        """A group-only analysis failed: it leaves the queue, its jobs carry the failure.
+
+        False if the row is not group-only (the owner saved the link meanwhile)
         or no longer held by `claim`.
         """
         with self._conn:
             if not self._conn.execute(
-                "DELETE FROM processing_queue WHERE shortcode = ? AND hub_only = 1 "
+                "DELETE FROM processing_queue WHERE shortcode = ? AND group_only = 1 "
                 "AND (? IS NULL OR claim = ?)", (shortcode, claim, claim)
             ).rowcount:
                 return False
-            self._conn.execute(
-                "UPDATE hub_jobs SET fail_reason = ?, retry = 1, retry_after = ? WHERE shortcode = ?",
-                (reason, retry_after, shortcode))
+            self._set_group_failure(shortcode, reason, retry_after, transient)
         return True
 
-    def fail_hub_jobs(self, shortcode, reason, retry_after):
-        """Every job for this link is to be reported as failed, to try again later."""
+    def fail_group_jobs(self, shortcode, reason, retry_after, transient=False):
+        """The owner's own analysis failed. Only their links are marked failed in a group."""
         with self._conn:
             self._conn.execute(
-                "UPDATE hub_jobs SET fail_reason = ?, retry = 1, retry_after = ? WHERE shortcode = ?",
-                (reason, retry_after, shortcode))
+                "UPDATE group_jobs SET fail_reason = ?, retry_after = ?, transient = (? OR own = 0) "
+                "WHERE shortcode = ?", (reason, retry_after, int(transient), shortcode))
 
-    def drop_orphan_hub_rows(self):
-        """Remove waiting hub-only rows whose job is gone. Running ones finish."""
-        orphans = ("hub_only = 1 AND status != 'processing' AND NOT EXISTS "
-                   "(SELECT 1 FROM hub_jobs j WHERE j.shortcode = processing_queue.shortcode)")
+    def _set_group_failure(self, shortcode, reason, retry_after, transient):
+        self._conn.execute(
+            "UPDATE group_jobs SET fail_reason = ?, retry_after = ?, transient = ? WHERE shortcode = ?",
+            (reason, retry_after, int(transient), shortcode))
+
+    def drop_orphan_group_rows(self, running=False):
+        """Remove group-only rows whose job is gone. Running ones finish, unless `running`."""
+        orphans = ("group_only = 1 AND NOT EXISTS "
+                   "(SELECT 1 FROM group_jobs j WHERE j.shortcode = processing_queue.shortcode)")
+        if not running:
+            orphans += " AND status != 'processing'"
         if self._conn.execute(f"SELECT 1 FROM processing_queue WHERE {orphans}").fetchone():
             with self._conn:
                 self._conn.execute(f"DELETE FROM processing_queue WHERE {orphans}")
 
-    def hub_content(self, shortcode):
-        """The AI's own text for a post, which is all a hub may see, or None if unknown."""
+    def group_content(self, shortcode):
+        """The AI's text for a group, and whether it is only for the owner's own links."""
+        content = self.ai_content(shortcode)
+        if content:
+            post = self.check_cache(shortcode)
+            private = post["private_source"]
+            content["private"] = private == 1 or (private is None and content["content_type"] == "instagram")
+        return content
+
+    def ai_content(self, shortcode):
+        """The AI's own text for a post, which is all a group may see, or None if unknown."""
         post = self.check_cache(shortcode)
         if not post:
             return None

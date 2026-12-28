@@ -112,7 +112,12 @@ For each member and server, the latest `host` record; it is a host if `on`. Its 
 
 ### What hosts delete
 
-An undone share's record is dropped as soon as the undo is known; so is everything a `forget` covers. Hosts remember the IDs and refuse them from then on. Blobs that nothing names are deleted after a day.
+A share's record is dropped for good only when its own author undoes it or a `forget` of theirs covers it. Hosts remember those IDs and refuse them from then on. An owner's `undo` hides the share but keeps its record, since who the owner is can change as more records arrive. Blobs that nothing names are deleted after a day.
+
+### Known limits
+
+- A former owner whose server still hosts the group could, with a changed app, sign an old-looking charter from before the handover, and it could win. Hosts can't tell which came first. Removing that person ends it: their server is then no longer a host, and phones can't bring in a charter that isn't based on the current one.
+- A former owner's `undo` and `cancel` count for the time they were the owner.
 
 ## 5. Requests
 
@@ -210,7 +215,8 @@ A host that was just added sends its `host` record along with the first `records
 - A host without an address also sends its new records to them.
 - When a server starts, it asks the other hosts of a group once before it answers for that group (at most 20 seconds). So a host that was off learns about removals first.
 - Records from hosts are checked like any others (signature, shape, time). One that doesn't count now may count later, so it is kept. Limits per group: 50,000 records.
-- A blob named by a record and missing here is fetched from the other hosts and must match its hash and be a WebP of at most 1 MB and 1024 px.
+- A blob named by a record and missing here is fetched from the other hosts and must match its hash and be a WebP of at most 1 MB and 1024 px. A host without an address brings its pictures along with `PUT /g/v1/blobs`; those are checked in the same way and stored unchanged.
+- A record from a host that is more than 10 minutes in the future is held back until its time comes, for at most a day.
 - A server only contacts public addresses. `GROUPS_ALLOW_LOCAL=1` allows private ones, for trying things out at home.
 
 ## 6. Who analyses
@@ -230,10 +236,10 @@ With its access token in `X-API-Key`, as for its other routes:
 | Route | |
 |---|---|
 | `GET /host` | `{id, name, address, daily_limit, groups: [{id, name, members, hosts, synced_at}]}` |
-| `PUT /host` `{name?, address?, daily_limit?}` | Same. The server signs an `address` record for each group if the address changed |
+| `PUT /host` `{name?, address?, daily_limit?}` | Same. An empty `address` goes back to the tunnel's. The server signs an `address` record for each group if the address changed |
 | `POST /host/proof` `{group, person}` | `{server, name, address, proof}`, for a `host` record |
 | `PUT /host/groups/{id}` `{records: [...], peers: [{id, address}]}` | Starts hosting. A new group: `records` has its charter, the owner's profile and `host`. An existing one: the server fetches it from `peers`. Replies when it has the charter, 502 `unreachable` if nobody answered |
-| `DELETE /host/groups/{id}` | Sends what the others don't have yet, then deletes the group here. The phone signs `host` with `on: false` first |
+| `DELETE /host/groups/{id}` | Sends what the others don't have yet, then deletes the group here. The phone signs `host` with `on: false` first. 502 `unreachable` if no other host answers; `?force=1` deletes it all the same |
 | `POST /library` | "Save to my brain", as before. `thumbnail_url` may be a blob on a host; if this server has that blob itself, it uses its own copy |
 
 `start.py` tells the server its public address when it opens a tunnel. An address set by hand wins.

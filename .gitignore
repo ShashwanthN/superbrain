@@ -85,3 +85,11 @@ superbrain-cli/payload/
 *.keystore
 *.jks
 superbrain-app/android/release.keystore
+
+# ── Group hosting ────────────────────────────────────────────────────────────
+backend/config/server.key
+backend/config/public_address
+backend/groups.db
+backend/groups.db-shm
+backend/groups.db-wal
+backend/groups-locks/

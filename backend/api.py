@@ -20,6 +20,7 @@ import zipfile
 import io
 from datetime import datetime
 import logging
+import re
 import secrets
 import string
 import tempfile
@@ -27,15 +28,21 @@ import threading
 import time
 from contextlib import contextmanager
 from pathlib import Path
+from urllib.parse import urlsplit
 
 # Import database module
 from core.database import DB_PATH, Database, get_db
-from core import hub_client
 from core.thumbnails import make_thumbnail
 from core.process_lock import ProcessLock, lock_dir
 from core.token_file import read_token, write_token
 from core.link_checker import validate_link
 from core.url_guard import safe_get
+from groups import analysis as group_analysis
+from groups import records as group_records
+from groups import routes as group_routes
+from groups import sync as group_sync
+from groups.config import Config as GroupConfig
+from groups.store import GroupError, Store as GroupStore
 
 # Configure logging
 logging.basicConfig(
@@ -142,7 +149,8 @@ async def add_security_headers(request: Request, call_next):
     response.headers["X-XSS-Protection"] = "1; mode=block"
     response.headers["Referrer-Policy"] = "strict-origin-when-cross-origin"
     # CSP - adjust based on your needs
-    response.headers["Content-Security-Policy"] = "default-src 'self'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'"
+    # The invite page brings a stricter one
+    response.headers.setdefault("Content-Security-Policy", "default-src 'self'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'")
     return response
 
 # Request queue management (persistent)
@@ -209,9 +217,14 @@ def is_leader() -> bool:
     return _leader_lock.acquire()
 
 
-def _analysis_env(claim: str, force) -> dict:
-    return {**os.environ, 'PYTHONIOENCODING': 'utf-8',
-            'SUPERBRAIN_CLAIM': claim, 'SUPERBRAIN_FORCE': '1' if force else ''}
+def _analysis_env(claim: str, force, anonymous=False) -> dict:
+    env = {**os.environ, 'PYTHONIOENCODING': 'utf-8',
+           'SUPERBRAIN_CLAIM': claim, 'SUPERBRAIN_FORCE': '1' if force else '',
+           'SUPERBRAIN_ANONYMOUS': '1' if anonymous else ''}
+    if anonymous:  # a link only others shared: none of the owner's logins
+        env.pop('INSTAGRAM_USERNAME', None)
+        env.pop('INSTAGRAM_PASSWORD', None)
+    return env
 
 
 @contextmanager
@@ -247,30 +260,30 @@ def _unregister(shortcode: str, process) -> bool:
         return True
 
 
-def _fail_hub_only(db, shortcode: str, claim: str) -> bool:
-    """A hub-only analysis is not retried here: tell the hub when to try again."""
+def _fail_group_only(db, shortcode: str, claim: str) -> bool:
+    """A group-only analysis is not retried here: its jobs carry the failure."""
     item = db.get_queue_item(shortcode)
-    if not item or not item['hub_only'] or item['claim'] != claim:
+    if not item or not item['group_only'] or item['claim'] != claim:
         return False
     if item['status'] == 'retry':  # main.py set the time, e.g. for a quota
-        seconds, reason = hub_client.retry_seconds(item), hub_client.wait_reason(item)
+        seconds, reason = group_analysis.retry_seconds(item), group_analysis.wait_reason(item)
     else:
-        seconds, reason = hub_client.FAILURE_RETRY, "The analysis failed"
-    return db.fail_hub_row(shortcode, reason, seconds, claim)
+        seconds, reason = group_analysis.FAILURE_RETRY, "The analysis failed"
+    return db.fail_group_row(shortcode, reason, seconds, claim, transient="limit" in reason)
 
 
 def _release_failed(db, shortcode: str, claim: str):
-    """Give up an analysis that failed, telling a hub that waits for the link."""
+    """Give up an analysis that failed, noting it for groups that wait for the link."""
     # A result we already have can still be sent: only a redo failed then
-    if db.holds_claim(shortcode, claim) and not db.hub_content(shortcode):
-        # Before the row goes, or the hub client would queue the link again
-        db.fail_hub_jobs(shortcode, "The analysis failed", hub_client.FAILURE_RETRY)
+    if db.holds_claim(shortcode, claim) and not db.ai_content(shortcode):
+        # Before the row goes, or the link would be queued again
+        db.fail_group_jobs(shortcode, "The analysis failed", group_analysis.FAILURE_RETRY)
     db.remove_from_queue(shortcode, claim)
 
 
 def _reschedule_or_drop(db, shortcode: str, url: str, claim: str):
     """A queued item failed: retry it in an hour, up to MAX_ATTEMPTS tries."""
-    if _fail_hub_only(db, shortcode, claim):
+    if _fail_group_only(db, shortcode, claim):
         return
     item = db.get_queue_item(shortcode)
     if not item or item['status'] != 'processing' or item['claim'] != claim:
@@ -294,7 +307,9 @@ def process_next_queue_item(db):
     claim = db.mark_processing(shortcode, url, max_concurrent, queued_only=True)
     if not claim:
         return
-    force = (db.get_queue_item(shortcode) or {}).get('force')
+    row = db.get_queue_item(shortcode) or {}
+    force = row.get('force')
+    anonymous = bool(row.get('group_only') and row.get('anonymous'))
 
     logger.info(f"📋 Queue alert: Processing next in queue")
     logger.info(f"📊 Queue status: {len(db.get_queue())} remaining after this | Starting: {shortcode}")
@@ -311,7 +326,7 @@ def process_next_queue_item(db):
                 stdin=subprocess.PIPE,
                 stdout=subprocess.DEVNULL,
                 stderr=err,
-                env=_analysis_env(claim, force),
+                env=_analysis_env(claim, force, anonymous),
             )
 
             # Register so delete_post can kill it
@@ -342,8 +357,8 @@ def process_next_queue_item(db):
             db.remove_from_queue(shortcode, claim)
         elif process.returncode == 2 and row['status'] == 'retry':
             # main.py queued this item for retry — keep the row, unless only a
-            # hub wants it: then the hub owns the retry
-            if not _fail_hub_only(db, shortcode, claim):
+            # group wants it: then another host may manage
+            if not _fail_group_only(db, shortcode, claim):
                 logger.info(f"⏰ [{shortcode}] Quota exhausted — moved to retry queue")
         else:
             logger.error(f"❌ Queue item failed (rc={process.returncode}): {shortcode}\n{stderr_tail}")
@@ -403,8 +418,16 @@ worker_thread = threading.Thread(target=queue_worker, daemon=True)
 worker_thread.start()
 logger.info("✅ Background queue worker initialized")
 
-# Jobs from linked hubs; it only acts in the leader process
-hubs = hub_client.HubClient(Database(), is_leader, _STATIC_DIR).start()
+# Groups hosted by this server. Every process answers requests; only the leader
+# copies between hosts and asks for summaries.
+_group_store = GroupStore(os.getenv("GROUPS_DB_PATH") or Path(db.db_path).parent / "groups.db")
+app.state.groups = group_sync.Hosting(_group_store, GroupConfig(_group_store), Database)
+group_service = group_sync.HostService(
+    app.state.groups, group_analysis.Analyser(app.state.groups, _STATIC_DIR), is_leader).start()
+app.add_middleware(group_routes.Signatures, hosting=lambda: app.state.groups)
+app.add_exception_handler(GroupError, lambda request, error: group_routes.error_response(error))
+app.include_router(group_routes.router)
+app.include_router(group_routes.owner_router(verify_token))
 
 # Request/Response models
 class AnalyzeRequest(BaseModel):
@@ -625,7 +648,7 @@ async def _analyze_link(request: AnalyzeRequest, shortcode: str, content_type: s
     try:
         # Step 1: Check database cache first
         logger.info(f"🔍 [{shortcode}] Checking database cache...")
-        # This is a personal save: a hub job for the link, or a result made
+        # This is a personal save: a group row for the link, or a result made
         # for one, is now the owner's too
         db.save_to_library(shortcode, request.force)
         cached_result = db.check_cache(shortcode)
@@ -882,7 +905,7 @@ async def _analyze_link(request: AnalyzeRequest, shortcode: str, content_type: s
 
 def _queue_without_waiting(db, shortcode: str, url: str, force: bool) -> JSONResponse:
     row = db.get_queue_item(shortcode)
-    if row and row['hub_only']:  # a hub job arrived just now
+    if row and row['group_only']:  # a group wanted it just now
         db.claim_for_owner(shortcode, force)
     state = row['status'] if row else None
     if state is None:
@@ -1245,8 +1268,8 @@ async def analysis_status(shortcode: str, token: str = Depends(verify_token)):
         # Read the row before the cache: a result is saved before its row is
         # removed, so a link that finishes in between is still seen as complete
         row = db.get_queue_item(shortcode)
-        if row and row['hub_only']:
-            row = None  # a hub's job, not one of the owner's saves
+        if row and row['group_only']:
+            row = None  # a group's link, not one of the owner's saves
 
         # Check if fully analyzed
         cached = db.check_cache(shortcode)
@@ -1433,8 +1456,8 @@ async def queue_status(token: str = Depends(verify_token)):
             "retry_queue": retry_queue,
             "retry_count": len(retry_queue),
             "max_concurrent": max_concurrent,
-            # A hub's job takes a slot too, but is not listed
-            "available_slots": max(0, max_concurrent - len(db.get_processing(include_hub=True)))
+            # A group's link takes a slot too, but is not listed
+            "available_slots": max(0, max_concurrent - len(db.get_processing(include_group=True)))
         }
     except Exception as e:
         logger.error(f"Error getting queue status: {e}")
@@ -1450,12 +1473,12 @@ async def delete_post(shortcode: str, token: str = Depends(verify_token)):
     try:
         db = get_db()
 
-        # A hub's job for the link goes on: the group's copy is not the owner's
-        hub_only = (db.get_queue_item(shortcode) or {}).get('hub_only')
+        # A group's row for the link goes on: the group's copy is not the owner's
+        group_only = (db.get_queue_item(shortcode) or {}).get('group_only')
 
         # Kill active analysis subprocess if this post is currently being processed
         with _active_processes_lock:
-            proc = None if hub_only else _active_processes.pop(shortcode, None)
+            proc = None if group_only else _active_processes.pop(shortcode, None)
         if proc and proc.poll() is None:
             proc.terminate()
             try:
@@ -1465,7 +1488,7 @@ async def delete_post(shortcode: str, token: str = Depends(verify_token)):
             logger.info(f"🛑 Killed active analysis for: {shortcode}")
 
         # Remove from queue (handles both 'queued' and 'processing' states)
-        if not hub_only:
+        if not group_only:
             db.remove_from_queue(shortcode)
 
         result = db.delete_post(shortcode)
@@ -1556,7 +1579,7 @@ async def delete_queue_item(shortcode: str, token: str = Depends(verify_token)):
     """Remove an item from the processing or retry queue"""
     try:
         db = get_db()
-        if not (db.get_queue_item(shortcode) or {}).get('hub_only'):
+        if not (db.get_queue_item(shortcode) or {}).get('group_only'):
             db.remove_from_queue(shortcode)
         return {"success": True, "message": f"Removed {shortcode} from queue"}
     except Exception as e:
@@ -1619,6 +1642,7 @@ async def reset_database(
         cur_posts = conn.execute("DELETE FROM analyses")
         conn.execute("DELETE FROM collections")
         conn.execute("DELETE FROM processing_queue")
+        conn.execute("DELETE FROM group_jobs")
 
         # Recreate default Watch Later collection
         now = datetime.utcnow().isoformat()
@@ -1861,6 +1885,7 @@ async def _process_import_data(data: dict, mode: str):
             conn.execute("DELETE FROM analyses")
             conn.execute("DELETE FROM collections")
             conn.execute("DELETE FROM processing_queue")
+            conn.execute("DELETE FROM group_jobs")
             # Ensure default Watch Later exists even if import has no collections
             now = datetime.utcnow().isoformat()
             conn.execute(
@@ -1910,7 +1935,7 @@ async def _process_import_data(data: dict, mode: str):
                 content_type=filtered_post.get("content_type", "instagram"),
                 thumbnail=filtered_post.get("thumbnail", ""),
             )
-            db.save_to_library(shortcode)  # it may have been there only for a hub
+            db.save_to_library(shortcode)  # it may have been there only for a group
             imported_posts += 1
 
         # Import collections - validate and filter allowed fields
@@ -1950,53 +1975,38 @@ async def _process_import_data(data: dict, mode: str):
 
 
 # ─────────────────────────────────────────────────────────────────
-# Groups: linked hubs and "Save to my brain" (hub/API.md)
+# "Save to my brain" (docs/GROUPS_PROTOCOL.md, 7)
 # ─────────────────────────────────────────────────────────────────
 
-def _hub_view(link: dict) -> dict:
-    """A link as clients see it: never the key."""
-    return {k: link[k] for k in ("origin", "name", "server_id", "status", "last_contact")}
+_BLOB_PATH = re.compile(r"/g/v1/blobs/([A-Za-z0-9_-]{43})")
 
 
-@app.get("/hubs")
-async def get_hubs(token: str = Depends(verify_token)):
-    return {"hubs": [_hub_view(link) for link in get_db().hub_links()]}
-
-
-@app.put("/hubs")
-async def put_hub(request: Request, token: str = Depends(verify_token)):
-    """Link this server to a hub, replacing any link to the same origin."""
-    # Read by hand: FastAPI's validation errors would echo the key back
+def _origin(address) -> Optional[str]:
     try:
-        body = await request.json()
-        origin, name, server_id, key = (body[k] for k in ("origin", "name", "server_id", "key"))
-    except (ValueError, KeyError, TypeError):
-        raise HTTPException(status_code=422, detail="Send origin, name, server_id and key.")
-    try:
-        origin = hub_client.normalize_origin(origin)
-    except ValueError as e:
-        raise HTTPException(status_code=422, detail=str(e))
-    for value, limit in ((name, 100), (server_id, 100), (key, 200)):
-        if not isinstance(value, str) or not 0 < len(value) <= limit:
-            raise HTTPException(status_code=422, detail="Name, server ID or key is missing or too long.")
-    if not all("!" <= c <= "~" for c in key):  # it goes into a header
-        raise HTTPException(status_code=422, detail="That key is not valid.")
-
-    db = get_db()
-    db.put_hub_link(origin, name, server_id, key)
-    logger.info(f"🔗 Linked to hub {origin}")
-    return next(_hub_view(link) for link in db.hub_links() if link["origin"] == origin)
-
-
-@app.delete("/hubs", status_code=204)
-async def delete_hub(origin: str = Query(...), token: str = Depends(verify_token)):
-    """Unlink. Always 204; this server stops taking that hub's jobs."""
-    try:
-        origin = hub_client.normalize_origin(origin)
+        return group_records.normalize_origin(address)
     except ValueError:
-        pass
-    get_db().remove_hub_link(origin)
-    return Response(status_code=204)
+        return None
+
+
+def _library_thumbnail(address: str) -> Optional[bytes]:
+    """A small JPEG of a group post's picture."""
+    hosting = app.state.groups
+    parts = urlsplit(address)
+    found = _BLOB_PATH.fullmatch(parts.path)
+    if found:
+        name = found.group(1)
+        data = hosting.store.blob(name)
+        if data is None:
+            origin = _origin(f"{parts.scheme}://{parts.netloc}")
+            groups = filter(None, map(hosting.store.membership, hosting.store.groups()))
+            hosts = {_origin(h["address"]) for m in groups for h in m.hosts if h["address"]}
+            if origin in hosts:  # no redirects, and the hash must match
+                data = hosting.client.blob(origin, name)
+                if data is None or group_records.sha(data) != name:
+                    return None
+        if data is not None:
+            address = "data:image/webp;base64," + base64.b64encode(data).decode()
+    return make_thumbnail(address, _STATIC_DIR)
 
 
 class LibraryRequest(BaseModel):
@@ -2026,8 +2036,7 @@ async def add_to_library(request: LibraryRequest, token: str = Depends(verify_to
         thumbnail = ""
         address = request.thumbnail_url or ""
         if address.startswith(("https://", "http://")) and len(address) <= 2048:
-            data = await asyncio.to_thread(
-                make_thumbnail, address, _STATIC_DIR, [link["origin"] for link in db.hub_links()])
+            data = await asyncio.to_thread(_library_thumbnail, address)
             if data:
                 thumbnail = "data:image/jpeg;base64," + base64.b64encode(data).decode()
         if db.add_library_post(

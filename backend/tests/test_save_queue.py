@@ -616,7 +616,7 @@ def test_links_in_every_state_were_saved_before(client, db, wait):
     assert already_saved(post(client, OTHER_URL, wait=wait)) == "true"
 
 
-def test_a_removed_or_hub_only_link_was_not_saved_before(client, db):
+def test_a_removed_or_group_only_link_was_not_saved_before(client, db):
     save(db)
     db._conn.execute("UPDATE analyses SET is_hidden = 1")
     assert already_saved(post(client, wait=False)) == "false"
@@ -625,7 +625,7 @@ def test_a_removed_or_hub_only_link_was_not_saved_before(client, db):
     assert already_saved(post(client, wait=False)) == "false"
     assert already_saved(post(client, wait=False)) == "true"
 
-    db._conn.execute("INSERT INTO processing_queue (shortcode, url, status, hub_only) "
+    db._conn.execute("INSERT INTO processing_queue (shortcode, url, status, group_only) "
                      "VALUES (?, ?, 'queued', 1)", (OTHER, OTHER_URL))
     assert already_saved(post(client, OTHER_URL, wait=False)) == "false"
     assert already_saved(post(client, OTHER_URL, wait=False)) == "true"

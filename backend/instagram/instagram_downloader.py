@@ -108,17 +108,19 @@ def extract_audio_from_video(video_path: str, audio_path: str) -> bool:
 
 
 # ── Main download function ────────────────────────────────────────────────────
-def download_instagram_content(url: str) -> str | None:
+def download_instagram_content(url: str, anonymous: bool = False) -> str | None:
     """
     Download an Instagram post (photo / video / carousel) to temp/<folder>/.
 
     Uses authenticated instaloader session if available, anonymous otherwise.
+    With `anonymous`, the session and credentials are never read: for links
+    that only other people in a group shared.
     Returns the folder path string on success, or None on failure.
     """
     TEMP_DIR.mkdir(exist_ok=True)
 
     if INSTALOADER_AVAILABLE:
-        return _download_via_instaloader(url)
+        return _download_via_instaloader(url, anonymous)
 
     print("✗ instaloader is not installed. Run: pip install instaloader")
     return None
@@ -126,7 +128,7 @@ def download_instagram_content(url: str) -> str | None:
 
 
 # ── instaloader engine ───────────────────────────────────────────────────────
-def _download_via_instaloader(url: str) -> str | None:
+def _download_via_instaloader(url: str, anonymous: bool = False) -> str | None:
     """Download using instaloader — authenticated session if available, else anonymous."""
     match = re.search(r"/(?:reels?|p|tv)/([^/?#&]+)", url)
     if not match:
@@ -150,8 +152,8 @@ def _download_via_instaloader(url: str) -> str | None:
     )
 
     # Load saved instaloader session if one exists (set up by instagram_login.py)
-    username, _ = _load_credentials()
-    if not username and not IL_SESSION_FILE.exists():
+    username = "" if anonymous else _load_credentials()[0]
+    if not anonymous and not username and not IL_SESSION_FILE.exists():
         print("  ℹ No Instagram credentials/session found — anonymous mode may fail for some posts.")
     if IL_SESSION_FILE.exists() and username:
         try:

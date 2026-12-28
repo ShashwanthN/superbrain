@@ -30,6 +30,10 @@ config/test_credentials.txt
 config/localtunnel.log
 config/opencode_settings.json
 config/opencode_models.json
+config/server.key
+config/public_address
+groups.db*
+groups-locks
 
 # Logs and transient artifacts
 logs/
