@@ -3,7 +3,13 @@ import AsyncStorage from '@react-native-async-storage/async-storage';
 import { Post, ApiResponse, QueueStatus, DatabaseStats, RetryQueueItem, Collection, OpenCodePlan, OpenCodeSettings } from '../types';
 import { TaxonomyPayload } from './taxonomySupport';
 import { SaveReply } from './saveOutcome';
-import { AddToLibraryRequest, AddToLibraryResponse, OwnServerHubLink } from './hubTypes';
+import {
+  AddToLibraryRequest,
+  AddToLibraryResponse,
+  HostRef,
+  ServerHostInfo,
+  ServerHostProof,
+} from './groupTypes';
 
 export type AnalyzeReply = SaveReply & { data?: Post };
 
@@ -882,42 +888,67 @@ class ApiService {
     await axios.delete(`${baseUrl}/queue/${shortcode}`, { headers });
   }
 
-  // ── Hub linking & group library copy ─────────────────────────────
+  // ── Own server hosting (/host) & group library copy ─────────────
 
-  async getLinkedHubs(timeoutMs = DEFAULT_TIMEOUT): Promise<OwnServerHubLink[]> {
+  async getHostInfo(timeoutMs = DEFAULT_TIMEOUT): Promise<ServerHostInfo> {
     const headers = await this.getHeaders();
     const baseUrl = await this.getBaseUrl();
-    const response = await axios.get<{ hubs: OwnServerHubLink[] }>(
-      `${baseUrl}/hubs`,
+    const response = await axios.get<ServerHostInfo>(
+      `${baseUrl}/host`,
       { headers, timeout: timeoutMs },
     );
-    return Array.isArray(response.data?.hubs) ? response.data.hubs : [];
+    return response.data;
   }
 
-  async putLinkedHub(payload: {
-    origin: string;
-    name: string;
-    server_id: string;
-    key: string;
-  }): Promise<OwnServerHubLink> {
+  async updateHostInfo(patch: {
+    name?: string;
+    address?: string | null;
+    daily_limit?: number;
+  }): Promise<ServerHostInfo> {
     const headers = await this.getHeaders();
     const baseUrl = await this.getBaseUrl();
-    const response = await axios.put<OwnServerHubLink>(
-      `${baseUrl}/hubs`,
-      payload,
+    const response = await axios.put<ServerHostInfo>(
+      `${baseUrl}/host`,
+      patch,
       { headers, timeout: DEFAULT_TIMEOUT },
     );
     return response.data;
   }
 
-  async deleteLinkedHub(origin: string, timeoutMs = DEFAULT_TIMEOUT): Promise<void> {
+  async getHostProof(group: string, person: string): Promise<ServerHostProof> {
     const headers = await this.getHeaders();
     const baseUrl = await this.getBaseUrl();
-    await axios.delete(`${baseUrl}/hubs`, {
-      headers,
-      params: { origin },
-      timeout: timeoutMs,
-    });
+    const response = await axios.post<ServerHostProof>(
+      `${baseUrl}/host/proof`,
+      { group, person },
+      { headers, timeout: DEFAULT_TIMEOUT },
+    );
+    return response.data;
+  }
+
+  async startHostingGroup(
+    groupId: string,
+    payload: {
+      records: Array<{ p: string; s: string }>;
+      peers: HostRef[];
+    },
+  ): Promise<void> {
+    const headers = await this.getHeaders();
+    const baseUrl = await this.getBaseUrl();
+    await axios.put(
+      `${baseUrl}/host/groups/${encodeURIComponent(groupId)}`,
+      payload,
+      { headers, timeout: 30000 },
+    );
+  }
+
+  async stopHostingGroup(groupId: string): Promise<void> {
+    const headers = await this.getHeaders();
+    const baseUrl = await this.getBaseUrl();
+    await axios.delete(
+      `${baseUrl}/host/groups/${encodeURIComponent(groupId)}`,
+      { headers, timeout: 30000 },
+    );
   }
 
   async addToLibrary(payload: AddToLibraryRequest): Promise<AddToLibraryResponse> {

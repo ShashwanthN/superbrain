@@ -15,7 +15,7 @@ import { Ionicons } from '@expo/vector-icons';
 import { NativeStackScreenProps } from '@react-navigation/native-stack';
 import { RootStackParamList } from '../../App';
 import { colors } from '../theme/colors';
-import { parseInviteLink } from '../services/hubAddress';
+import { parseInviteLink } from '../services/groupAddress';
 
 type Props = NativeStackScreenProps<RootStackParamList, 'QRScanner'>;
 
@@ -78,12 +78,11 @@ const QRScannerScreen = ({ navigation }: Props) => {
     if (scanned) return;
     setScanned(true);
 
-    // 1. Group invite link (https://.../i/<code> or superbrain://invite?hub=...&code=...)
+    // 1. Group invite link (https://.../i#<payload> or superbrain://invite#<payload>)
     const invite = parseInviteLink(result.data);
     if (invite) {
       navigation.replace('InviteJoin', {
-        hubOrigin: invite.hubOrigin,
-        code: invite.code,
+        rawLink: result.data,
       });
       return;
     }

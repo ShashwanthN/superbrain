@@ -1,20 +1,17 @@
 /**
  * Local preferences for Groups: "Group only" default, per-group pin, mute, and last-used time.
- * Keeps the native Android outbox preferences and share targets in sync.
+ * Keeps native Android outbox groups, preferences, and share targets in sync.
  */
 
 import AsyncStorage from '@react-native-async-storage/async-storage';
-import {
-  GroupPreferenceEntry,
-  GroupPreferencesMap,
-  HubGroupRecord,
-  groupPrefKey,
-} from './hubTypes';
-import { pickQuickGroups } from './groupLogic';
+import { GroupPreferenceEntry, GroupPreferencesMap } from './groupTypes';
+import { orderHostsForGroup, pickQuickGroups } from './groupLogic';
+import { resolveGroupBlobUrl } from './groupAddress';
 import localDb from './localDb';
+import apiService from './api';
 import * as nativeOutbox from './nativeOutbox';
 
-const GROUP_PREFS_KEY = '@superbrain_group_prefs_v1';
+const GROUP_PREFS_KEY = '@superbrain_group_prefs_v2';
 const GROUP_ONLY_DEFAULT_KEY = '@superbrain_group_only_default_v1';
 
 class GroupPrefsService {
@@ -22,6 +19,11 @@ class GroupPrefsService {
   private groupOnlyDefault = false;
   private loaded = false;
   private loadPromise: Promise<void> | null = null;
+  private ownServerHostId: string | null = null;
+
+  public setOwnServerHostId(hostId: string | null): void {
+    this.ownServerHostId = hostId;
+  }
 
   public async load(): Promise<void> {
     if (this.loaded) return;
@@ -68,70 +70,52 @@ class GroupPrefsService {
     return { ...this.prefs };
   }
 
-  public async getGroupPref(origin: string, groupId: string): Promise<GroupPreferenceEntry> {
+  public async getGroupPref(groupId: string): Promise<GroupPreferenceEntry> {
     await this.load();
-    return { ...(this.prefs[groupPrefKey(origin, groupId)] ?? {}) };
+    return { ...(this.prefs[groupId] ?? {}) };
   }
 
-  public async setPinned(origin: string, groupId: string, pinned: boolean): Promise<void> {
+  public async setPinned(groupId: string, pinned: boolean): Promise<void> {
     await this.load();
-    const key = groupPrefKey(origin, groupId);
-    this.prefs[key] = { ...(this.prefs[key] ?? {}), pinned };
+    this.prefs[groupId] = { ...(this.prefs[groupId] ?? {}), pinned };
     await this.persistPrefs();
     await this.publishShareTargets();
   }
 
-  public async setMuted(origin: string, groupId: string, muted: boolean): Promise<void> {
+  public async setMuted(groupId: string, muted: boolean): Promise<void> {
     await this.load();
-    const key = groupPrefKey(origin, groupId);
-    this.prefs[key] = { ...(this.prefs[key] ?? {}), muted };
+    this.prefs[groupId] = { ...(this.prefs[groupId] ?? {}), muted };
     await this.persistPrefs();
-    await this.syncNativePreferences();
+    await this.syncNativeGroups();
   }
 
-  public async markGroupsUsed(refs: Array<{ origin: string; groupId: string }>): Promise<void> {
-    if (refs.length === 0) return;
+  public async markGroupsUsed(groupIds: string[]): Promise<void> {
+    if (groupIds.length === 0) return;
     await this.load();
     const now = Date.now();
-    for (const ref of refs) {
-      const key = groupPrefKey(ref.origin, ref.groupId);
-      this.prefs[key] = { ...(this.prefs[key] ?? {}), lastUsedAt: now };
+    for (const id of groupIds) {
+      this.prefs[id] = { ...(this.prefs[id] ?? {}), lastUsedAt: now };
     }
     await this.persistPrefs();
     await this.publishShareTargets();
   }
 
-  public async removeHubPrefs(origin: string): Promise<void> {
+  public async removeGroupPref(groupId: string): Promise<void> {
     await this.load();
-    const prefix = `${origin}\n`;
-    let changed = false;
-    for (const key of Object.keys(this.prefs)) {
-      if (key.startsWith(prefix)) {
-        delete this.prefs[key];
-        changed = true;
-      }
-    }
-    if (changed) {
+    if (groupId in this.prefs) {
+      delete this.prefs[groupId];
       await this.persistPrefs();
     }
-    await this.syncNativePreferences();
+    await this.syncNativeGroups();
     await this.publishShareTargets();
   }
 
-  public async removeGroupPref(origin: string, groupId: string): Promise<void> {
+  public async clearAllGroupPrefs(): Promise<void> {
     await this.load();
-    const key = groupPrefKey(origin, groupId);
-    if (key in this.prefs) {
-      delete this.prefs[key];
-      await this.persistPrefs();
-      await this.syncNativePreferences();
-    }
+    this.prefs = {};
+    await this.persistPrefs();
+    await this.syncNativeGroups();
     await this.publishShareTargets();
-  }
-
-  public async getQuickGroups(groups: HubGroupRecord[], limit = 3): Promise<HubGroupRecord[]> {
-    await this.load();
-    return pickQuickGroups(groups, this.prefs, limit);
   }
 
   private async persistPrefs(): Promise<void> {
@@ -141,23 +125,48 @@ class GroupPrefsService {
   public async syncNativePreferences(): Promise<void> {
     if (!nativeOutbox.isAvailable) return;
     await this.load();
-    const mutedGroups: nativeOutbox.GroupRef[] = [];
-    for (const [key, entry] of Object.entries(this.prefs)) {
-      if (!entry?.muted) continue;
-      const sep = key.indexOf('\n');
-      if (sep <= 0) continue;
-      mutedGroups.push({
-        origin: key.slice(0, sep),
-        groupId: key.slice(sep + 1),
-      });
-    }
     try {
+      const blocked = await localDb.getBlockedPeople();
       await nativeOutbox.setPreferences({
         groupOnly: this.groupOnlyDefault,
-        mutedGroups,
+        blocked: blocked.map(person => person.id),
       });
     } catch (e) {
       console.warn('Failed to sync native outbox preferences:', e);
+    }
+  }
+
+  /**
+   * Call nativeOutbox.setGroups whenever groups, hosts, names, photos, or mutes change.
+   */
+  public async syncNativeGroups(): Promise<void> {
+    if (!nativeOutbox.isAvailable) return;
+    try {
+      await this.load();
+      const allGroups = await localDb.getGroups();
+      const serverCfg = apiService.getCurrentServerConfig();
+      const ownServer =
+        serverCfg && this.ownServerHostId
+          ? { id: this.ownServerHostId, url: serverCfg.url }
+          : null;
+
+      const nativeGroups: nativeOutbox.NativeGroup[] = allGroups.map(g => {
+        const ordered = orderHostsForGroup(g.hosts, {
+          ownServer,
+          lastWorkingHostId: g.last_working_host_id,
+        });
+        const photoUrl = resolveGroupBlobUrl(g.photo, ordered, g.last_working_host_id);
+        return {
+          id: g.id,
+          name: g.name,
+          photoUrl: photoUrl ?? undefined,
+          hosts: ordered,
+          muted: Boolean(this.prefs[g.id]?.muted),
+        };
+      });
+      await nativeOutbox.setGroups(nativeGroups);
+    } catch (e) {
+      console.warn('Failed to sync native groups:', e);
     }
   }
 
@@ -165,15 +174,9 @@ class GroupPrefsService {
     if (!nativeOutbox.isAvailable) return;
     try {
       await this.load();
-      const allGroups = await localDb.getHubGroups();
+      const allGroups = await localDb.getGroups();
       const best = pickQuickGroups(allGroups, this.prefs, 3);
-      const targets: nativeOutbox.ShareTarget[] = best.map(g => ({
-        origin: g.hub_origin,
-        groupId: g.id,
-        name: g.name,
-        photoUrl: g.photo_url ?? undefined,
-      }));
-      await nativeOutbox.setShareTargets(targets);
+      await nativeOutbox.setShareTargets(best.map(g => g.id));
     } catch (e) {
       console.warn('Failed to publish share targets:', e);
     }

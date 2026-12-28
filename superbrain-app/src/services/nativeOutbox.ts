@@ -78,6 +78,8 @@ export type ServerSettings = {
 export type Preferences = {
   /** A one-tap share goes to the group only, not also to the user's library. */
   groupOnly?: boolean;
+  /** Person IDs whose requests to join a group are not announced; replaces the previous list. */
+  blocked?: string[];
 };
 
 export type EnqueueEntry = {
@@ -141,6 +143,7 @@ type NativeOutbox = {
   joinProof(inviteSecret: string, groupId: string): Promise<{ key: string; proof: string }>;
   request(request: HostRequest): Promise<HostReply>;
   uploadPhoto(hosts: HostRef[], uri: string): Promise<{ hash: string; hostId: string }>;
+  findHosts(addresses: string[]): Promise<HostRef[]>;
   setGroups(groups: NativeGroup[]): Promise<null>;
   setShareTargets(groupIds: string[]): Promise<null>;
   setServer(server: ServerSettings | null): Promise<null>;
@@ -206,6 +209,10 @@ export const request = async (options: HostRequest) => need().request(options);
 
 /** Uploads a picture (content:// or file://) and gives the hash that records name it by. */
 export const uploadPhoto = async (hosts: HostRef[], uri: string) => need().uploadPhoto(hosts, uri);
+
+/** Asks unknown addresses which server is there (GET /g/v1, not signed). Leaves out those that
+ * don't answer. Used after a recovery code, which carries addresses only. */
+export const findHosts = async (addresses: string[]) => need().findHosts(addresses);
 
 // ── What native code should know ─────────────────────────────────────
 

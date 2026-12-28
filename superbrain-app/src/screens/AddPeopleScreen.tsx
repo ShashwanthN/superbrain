@@ -1,16 +1,13 @@
-import React, { useState, useEffect, useRef } from 'react';
+import React, { useState, useEffect } from 'react';
 import {
   View,
   Text,
   StyleSheet,
   ScrollView,
-  TextInput,
   TouchableOpacity,
   ActivityIndicator,
   Share,
   Clipboard,
-  KeyboardAvoidingView,
-  Platform,
   StatusBar,
 } from 'react-native';
 import { Ionicons } from '@expo/vector-icons';
@@ -18,39 +15,45 @@ import * as Haptics from 'expo-haptics';
 import { NativeStackScreenProps } from '@react-navigation/native-stack';
 import { RootStackParamList } from '../../App';
 import { colors } from '../theme/colors';
-import hubsService from '../services/hubs';
-import { CreatedInvite, GroupInvite, Person } from '../services/hubTypes';
-import { formatExpiry, formatHubError } from '../services/hubFormat';
-import HubAvatar from '../components/HubAvatar';
+import groupsService from '../services/groups';
+import localDb from '../services/localDb';
+import { buildInviteQrLink, resolveGroupBlobUrl } from '../services/groupAddress';
+import { MutualContact, findMutualContactsForGroup } from '../services/groupLogic';
+import { GroupInvite, LocalGroupRecord } from '../services/groupTypes';
+import { formatExpiry, formatGroupError } from '../services/groupFormat';
+import GroupAvatar from '../components/GroupAvatar';
 import QrCode from '../components/QrCode';
 import ConfirmDialog from '../components/ConfirmDialog';
 import CustomToast from '../components/CustomToast';
 
 type Props = NativeStackScreenProps<RootStackParamList, 'AddPeople'>;
-type Tab = 'search' | 'invite';
+type Tab = 'invite' | 'contacts';
 
 const AddPeopleScreen = ({ navigation, route }: Props) => {
-  const { hubOrigin, groupId, groupName } = route.params;
-  const [tab, setTab] = useState<Tab>('search');
+  const { groupId, groupName } = route.params;
+  const [tab, setTab] = useState<Tab>('invite');
 
-  // Search state
-  const [query, setQuery] = useState('');
-  const [searching, setSearching] = useState(false);
-  const [results, setResults] = useState<Person[]>([]);
-  const [searchError, setSearchError] = useState<string | null>(null);
-  const [sentIds, setSentIds] = useState<Set<string>>(new Set());
-  const [sendingId, setSendingId] = useState<string | null>(null);
-  const requestSeqRef = useRef(0);
-  const abortRef = useRef<AbortController | null>(null);
+  const [group, setGroup] = useState<LocalGroupRecord | null>(null);
+  const [allGroups, setAllGroups] = useState<LocalGroupRecord[]>([]);
+  const [contacts, setContacts] = useState<MutualContact[]>([]);
+  const [loading, setLoading] = useState(true);
 
   // Invite link state
-  const [createdInvite, setCreatedInvite] = useState<CreatedInvite | null>(null);
+  const [createdInvite, setCreatedInvite] = useState<{
+    key: string;
+    link: string;
+    qrLink: string;
+    qrFits: boolean;
+    expires: number;
+  } | null>(null);
   const [creatingInvite, setCreatingInvite] = useState(false);
-  const [invites, setInvites] = useState<GroupInvite[]>([]);
-  const [loadingInvites, setLoadingInvites] = useState(false);
   const [invitesError, setInvitesError] = useState<string | null>(null);
-  const [revokeTarget, setRevokeTarget] = useState<GroupInvite | null>(null);
-  const [revoking, setRevoking] = useState(false);
+  const [cancelTarget, setCancelTarget] = useState<GroupInvite | null>(null);
+  const [cancelling, setCancelling] = useState(false);
+
+  // Ask contacts state
+  const [askedIds, setAskedIds] = useState<Set<string>>(new Set());
+  const [askingId, setAskingId] = useState<string | null>(null);
 
   const [toast, setToast] = useState({
     visible: false,
@@ -62,93 +65,69 @@ const AddPeopleScreen = ({ navigation, route }: Props) => {
     setToast({ visible: true, message, type });
   };
 
-  // Debounced handle search (wait 350ms, require >= 3 letters, ignore out-of-order replies)
-  useEffect(() => {
-    const trimmed = query.trim().toLowerCase();
-    abortRef.current?.abort();
-    abortRef.current = null;
-
-    if (trimmed.length < 3) {
-      requestSeqRef.current += 1;
-      setResults([]);
-      setSearching(false);
-      setSearchError(null);
-      return;
-    }
-
-    const seq = ++requestSeqRef.current;
-    setSearching(true);
-    setSearchError(null);
-
-    const timer = setTimeout(async () => {
-      const controller = new AbortController();
-      abortRef.current = controller;
-      try {
-        const found = await hubsService.getClient(hubOrigin).searchPeople(trimmed, controller.signal);
-        if (seq !== requestSeqRef.current) return; // stale reply — ignore
-        setResults(found);
-      } catch (err: any) {
-        if (err?.name === 'AbortError' || seq !== requestSeqRef.current) return;
-        setSearchError(formatHubError(err, 'Could not search people.'));
-        setResults([]);
-      } finally {
-        if (seq === requestSeqRef.current) {
-          setSearching(false);
-        }
+  const loadData = async () => {
+    try {
+      setLoading(true);
+      const [identity, list, blocked] = await Promise.all([
+        groupsService.getIdentity(),
+        localDb.getGroups(),
+        localDb.getBlockedPeople(),
+      ]);
+      setAllGroups(list);
+      const target = list.find(g => g.id === groupId) ?? null;
+      setGroup(target);
+      if (identity) {
+        setContacts(
+          findMutualContactsForGroup({
+            groups: list,
+            targetGroupId: groupId,
+            myId: identity.id,
+            blockedPersonIds: new Set(blocked.map(b => b.id)),
+          }),
+        );
       }
-    }, 350);
-
-    return () => {
-      clearTimeout(timer);
-      abortRef.current?.abort();
-    };
-  }, [query, hubOrigin]);
-
-  const loadInvites = async () => {
-    setLoadingInvites(true);
-    setInvitesError(null);
-    try {
-      const list = await hubsService.getClient(hubOrigin).listInvites(groupId);
-      setInvites(list);
-    } catch (err) {
-      setInvitesError(formatHubError(err, 'Could not load active invites.'));
     } finally {
-      setLoadingInvites(false);
+      setLoading(false);
     }
   };
 
   useEffect(() => {
-    if (tab === 'invite') {
-      loadInvites();
-    }
-  }, [tab, hubOrigin, groupId]);
+    loadData();
+  }, [groupId]);
 
-  const handleSendRequest = async (person: Person) => {
-    if (sendingId || sentIds.has(person.id)) return;
-    setSendingId(person.id);
-    try {
-      await hubsService.getClient(hubOrigin).sendGroupRequest(groupId, person.id);
-      setSentIds(prev => new Set(prev).add(person.id));
-      Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success);
-      showToast(`Request sent to ${person.name}.`, 'success');
-    } catch (err) {
-      showToast(formatHubError(err, 'Could not send request.'), 'error');
-    } finally {
-      setSendingId(null);
+  const memberNamesById: Record<string, string> = {};
+  if (group) {
+    for (const m of group.members) {
+      memberNamesById[m.id] = m.name;
     }
-  };
+  }
 
   const handleCreateInvite = async () => {
-    if (creatingInvite) return;
+    if (!group || creatingInvite) return;
     setCreatingInvite(true);
     setInvitesError(null);
     try {
-      const invite = await hubsService.getClient(hubOrigin).createInvite(groupId);
-      setCreatedInvite(invite);
+      const created = await groupsService.createInviteLink(group);
+      const qr = buildInviteQrLink({
+        groupId: group.id,
+        inviteSecret: created.secret,
+        hosts: group.hosts,
+        preferredHostId: group.last_working_host_id,
+      });
+      setCreatedInvite({
+        key: created.key,
+        link: created.link,
+        qrLink: qr.link,
+        qrFits: qr.fits,
+        expires: created.expires,
+      });
       Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success);
-      await loadInvites();
+      const fresh = await localDb.getGroup(groupId);
+      if (fresh) setGroup(fresh);
     } catch (err) {
-      showToast(formatHubError(err, 'Could not create invite link.'), 'error');
+      const msg = formatGroupError(err, 'Could not create invite link.');
+      setInvitesError(msg);
+      showToast(msg, 'error');
     } finally {
       setCreatingInvite(false);
     }
@@ -156,7 +135,7 @@ const AddPeopleScreen = ({ navigation, route }: Props) => {
 
   const handleCopyInvite = () => {
     if (!createdInvite) return;
-    Clipboard.setString(createdInvite.url);
+    Clipboard.setString(createdInvite.link);
     Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);
     showToast('Invite link copied.', 'success');
   };
@@ -165,37 +144,59 @@ const AddPeopleScreen = ({ navigation, route }: Props) => {
     if (!createdInvite) return;
     try {
       await Share.share({
-        message: `Join "${groupName}" on SuperBrain:\n${createdInvite.url}`,
-        url: createdInvite.url,
+        message: `Join “${groupName}” on SuperBrain:\n${createdInvite.link}`,
+        url: createdInvite.link,
       });
     } catch {
-      // user cancelled or share sheet failed
+      // cancelled
     }
   };
 
-  const confirmRevokeInvite = async () => {
-    if (!revokeTarget || revoking) return;
-    setRevoking(true);
+  const confirmCancelInvite = async () => {
+    if (!cancelTarget || !group || cancelling) return;
+    setCancelling(true);
     try {
-      await hubsService.getClient(hubOrigin).revokeInvite(groupId, revokeTarget.id);
-      setInvites(prev => prev.filter(i => i.id !== revokeTarget.id));
-      if (createdInvite?.id === revokeTarget.id) {
+      await groupsService.cancelInvite(group, cancelTarget.key);
+      if (createdInvite?.key === cancelTarget.key) {
         setCreatedInvite(null);
       }
-      setRevokeTarget(null);
+      const fresh = await localDb.getGroup(groupId);
+      if (fresh) setGroup(fresh);
+      setCancelTarget(null);
       showToast('Invite cancelled.', 'success');
     } catch (err) {
-      showToast(formatHubError(err, 'Could not cancel invite.'), 'error');
+      showToast(formatGroupError(err, 'Could not cancel invite.'), 'error');
     } finally {
-      setRevoking(false);
+      setCancelling(false);
     }
   };
 
+  const handleAskContact = async (contact: MutualContact) => {
+    if (!group || askingId || askedIds.has(contact.person.id)) return;
+    const commonGroup = allGroups.find(g => g.id === contact.commonGroupId);
+    if (!commonGroup) return;
+
+    setAskingId(contact.person.id);
+    try {
+      await groupsService.askPersonToJoin({
+        targetGroup: group,
+        commonGroup,
+        toPersonId: contact.person.id,
+      });
+      setAskedIds(prev => new Set(prev).add(contact.person.id));
+      Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success);
+      showToast(`Invited ${contact.person.name}.`, 'success');
+    } catch (err) {
+      showToast(formatGroupError(err, 'Could not send invite.'), 'error');
+    } finally {
+      setAskingId(null);
+    }
+  };
+
+  const hasReachableHost = Boolean(group?.hosts.some(h => Boolean(h.address)));
+
   return (
-    <KeyboardAvoidingView
-      style={styles.container}
-      behavior={Platform.OS === 'ios' ? 'padding' : 'height'}
-    >
+    <View style={styles.container}>
       <StatusBar barStyle="light-content" backgroundColor={colors.background} />
       <View style={styles.header}>
         <TouchableOpacity
@@ -216,20 +217,6 @@ const AddPeopleScreen = ({ navigation, route }: Props) => {
 
       <View style={styles.tabs}>
         <TouchableOpacity
-          style={[styles.tab, tab === 'search' && styles.tabActive]}
-          onPress={() => setTab('search')}
-          accessibilityRole="tab"
-        >
-          <Ionicons
-            name="search-outline"
-            size={16}
-            color={tab === 'search' ? '#fff' : colors.textMuted}
-          />
-          <Text style={[styles.tabText, tab === 'search' && styles.tabTextActive]}>
-            By handle
-          </Text>
-        </TouchableOpacity>
-        <TouchableOpacity
           style={[styles.tab, tab === 'invite' && styles.tabActive]}
           onPress={() => setTab('invite')}
           accessibilityRole="tab"
@@ -243,119 +230,42 @@ const AddPeopleScreen = ({ navigation, route }: Props) => {
             Invite link & QR
           </Text>
         </TouchableOpacity>
+        <TouchableOpacity
+          style={[styles.tab, tab === 'contacts' && styles.tabActive]}
+          onPress={() => setTab('contacts')}
+          accessibilityRole="tab"
+        >
+          <Ionicons
+            name="people-outline"
+            size={16}
+            color={tab === 'contacts' ? '#fff' : colors.textMuted}
+          />
+          <Text style={[styles.tabText, tab === 'contacts' && styles.tabTextActive]}>
+            From your groups
+          </Text>
+        </TouchableOpacity>
       </View>
 
-      <ScrollView
-        contentContainerStyle={styles.content}
-        keyboardShouldPersistTaps="handled"
-      >
-        {tab === 'search' ? (
-          <View>
-            <View style={styles.searchBox}>
-              <Ionicons name="at" size={18} color={colors.textMuted} />
-              <TextInput
-                style={styles.searchInput}
-                value={query}
-                onChangeText={t => setQuery(t.toLowerCase().replace(/[^a-z0-9_]/g, ''))}
-                placeholder="Search public handle (3+ letters)"
-                placeholderTextColor={colors.textMuted}
-                autoCapitalize="none"
-                autoCorrect={false}
-                maxLength={20}
-              />
-              {query.length > 0 && (
-                <TouchableOpacity
-                  onPress={() => setQuery('')}
-                  accessibilityRole="button"
-                  accessibilityLabel="Clear search"
-                >
-                  <Ionicons name="close-circle" size={18} color={colors.textMuted} />
-                </TouchableOpacity>
-              )}
-            </View>
-
-            {searchError && (
-              <View style={styles.errorBox}>
-                <Ionicons name="alert-circle" size={18} color={colors.error} />
-                <Text style={styles.errorText}>{searchError}</Text>
-              </View>
-            )}
-
-            {query.trim().length < 3 ? (
-              <View style={styles.emptyCard}>
-                <Ionicons name="people-outline" size={32} color={colors.textMuted} />
-                <Text style={styles.emptyTitle}>Find people on this hub</Text>
-                <Text style={styles.emptyText}>
-                  Type at least 3 characters of someone’s handle. Only public profiles appear here — for private profiles, use an invite link.
-                </Text>
-              </View>
-            ) : searching ? (
-              <View style={styles.loadingCard}>
-                <ActivityIndicator color={colors.primary} />
-                <Text style={styles.emptyText}>Searching…</Text>
-              </View>
-            ) : results.length === 0 ? (
-              <View style={styles.emptyCard}>
-                <Text style={styles.emptyTitle}>No matches</Text>
-                <Text style={styles.emptyText}>
-                  No public profile starts with @{query.trim()}. You can still invite them with a link.
-                </Text>
-              </View>
-            ) : (
-              <View style={styles.card}>
-                {results.map((person, idx) => {
-                  const isSent = sentIds.has(person.id);
-                  const isSending = sendingId === person.id;
-                  return (
-                    <View
-                      key={person.id}
-                      style={[
-                        styles.personRow,
-                        idx < results.length - 1 && styles.divider,
-                      ]}
-                    >
-                      <HubAvatar name={person.name} photoUrl={person.photo_url} size={42} />
-                      <View style={styles.personInfo}>
-                        <Text style={styles.personName} numberOfLines={1}>
-                          {person.name}
-                        </Text>
-                        {person.handle && (
-                          <Text style={styles.personHandle}>@{person.handle}</Text>
-                        )}
-                      </View>
-                      <TouchableOpacity
-                        style={[
-                          styles.sendButton,
-                          isSent && styles.sentButton,
-                          isSending && styles.buttonDisabled,
-                        ]}
-                        onPress={() => handleSendRequest(person)}
-                        disabled={isSent || isSending}
-                        accessibilityRole="button"
-                        accessibilityLabel={
-                          isSent ? `Request sent to ${person.name}` : `Invite ${person.name}`
-                        }
-                      >
-                        {isSending ? (
-                          <ActivityIndicator size="small" color="#fff" />
-                        ) : (
-                          <Text style={[styles.sendButtonText, isSent && styles.sentButtonText]}>
-                            {isSent ? 'Sent' : 'Invite'}
-                          </Text>
-                        )}
-                      </TouchableOpacity>
-                    </View>
-                  );
-                })}
-              </View>
-            )}
+      <ScrollView contentContainerStyle={styles.content}>
+        {loading ? (
+          <View style={styles.loadingBox}>
+            <ActivityIndicator color={colors.primary} />
           </View>
-        ) : (
+        ) : tab === 'invite' ? (
           <View>
+            {!hasReachableHost && (
+              <View style={styles.warningBox}>
+                <Ionicons name="warning-outline" size={18} color={colors.warning} />
+                <Text style={styles.warningText}>
+                  No host has a reachable address yet. Friends outside your home network won’t be able to open the link until one does.
+                </Text>
+              </View>
+            )}
+
             <View style={styles.card}>
               <Text style={styles.cardTitle}>Invite with a link</Text>
               <Text style={styles.cardDescription}>
-                Anyone with the link can join this group after confirming. Links expire after 7 days and stop working if you leave.
+                Anyone with the link can join after confirming. Links expire after 7 days and stop working if someone is removed.
               </Text>
 
               <TouchableOpacity
@@ -376,20 +286,29 @@ const AddPeopleScreen = ({ navigation, route }: Props) => {
                 )}
               </TouchableOpacity>
 
+              {invitesError && (
+                <View style={styles.errorBox}>
+                  <Ionicons name="alert-circle" size={18} color={colors.error} />
+                  <Text style={styles.errorText}>{invitesError}</Text>
+                </View>
+              )}
+
               {createdInvite && (
                 <View style={styles.inviteCreatedBox}>
-                  <View style={styles.qrWrap}>
-                    <QrCode
-                      value={createdInvite.url}
-                      size={220}
-                      accessibilityLabel={`QR code to join ${groupName}`}
-                    />
-                  </View>
+                  {createdInvite.qrFits && (
+                    <View style={styles.qrWrap}>
+                      <QrCode
+                        value={createdInvite.qrLink}
+                        size={220}
+                        accessibilityLabel={`QR code to join ${groupName}`}
+                      />
+                    </View>
+                  )}
                   <Text style={styles.inviteUrl} selectable>
-                    {createdInvite.url}
+                    {createdInvite.link}
                   </Text>
                   <Text style={styles.inviteExpiry}>
-                    {formatExpiry(createdInvite.expires_at)} · The link is only shown once, so copy or share it now.
+                    {formatExpiry(createdInvite.expires)} · Shown only once, so copy or share it now.
                   </Text>
                   <View style={styles.inviteActions}>
                     <TouchableOpacity
@@ -416,38 +335,32 @@ const AddPeopleScreen = ({ navigation, route }: Props) => {
             </View>
 
             <View style={styles.section}>
-              <Text style={styles.sectionTitle}>Active invites</Text>
-              {invitesError && (
-                <View style={styles.errorBox}>
-                  <Ionicons name="alert-circle" size={18} color={colors.error} />
-                  <Text style={styles.errorText}>{invitesError}</Text>
-                </View>
-              )}
+              <Text style={styles.sectionTitle}>Open invites</Text>
               <View style={styles.card}>
-                {loadingInvites ? (
-                  <ActivityIndicator color={colors.primary} style={{ paddingVertical: 16 }} />
-                ) : invites.length === 0 ? (
-                  <Text style={styles.emptyListText}>No active invite links.</Text>
+                {!group || group.invites.length === 0 ? (
+                  <Text style={styles.emptyListText}>No open invites.</Text>
                 ) : (
-                  invites.map((inv, idx) => (
+                  group.invites.map((inv, idx) => (
                     <View
-                      key={inv.id}
+                      key={inv.key}
                       style={[
                         styles.inviteRow,
-                        idx < invites.length - 1 && styles.divider,
+                        idx < group.invites.length - 1 && styles.divider,
                       ]}
                     >
                       <View style={styles.inviteRowInfo}>
                         <Text style={styles.inviteCreator}>
-                          Created by {inv.created_by.name}
+                          {inv.to
+                            ? `For ${memberNamesById[inv.to] || 'someone you asked'}`
+                            : `Created by ${memberNamesById[inv.by] || 'a member'}`}
                         </Text>
-                        <Text style={styles.inviteMeta}>{formatExpiry(inv.expires_at)}</Text>
+                        <Text style={styles.inviteMeta}>{formatExpiry(inv.expires)}</Text>
                       </View>
                       <TouchableOpacity
                         style={styles.cancelInviteButton}
-                        onPress={() => setRevokeTarget(inv)}
+                        onPress={() => setCancelTarget(inv)}
                         accessibilityRole="button"
-                        accessibilityLabel={`Cancel invite created by ${inv.created_by.name}`}
+                        accessibilityLabel="Cancel invite"
                       >
                         <Text style={styles.cancelInviteText}>Cancel</Text>
                       </TouchableOpacity>
@@ -457,19 +370,90 @@ const AddPeopleScreen = ({ navigation, route }: Props) => {
               </View>
             </View>
           </View>
+        ) : (
+          <View>
+            {contacts.length === 0 ? (
+              <View style={styles.emptyCard}>
+                <Ionicons name="people-outline" size={32} color={colors.textMuted} />
+                <Text style={styles.emptyTitle}>Nobody else to ask yet</Text>
+                <Text style={styles.emptyText}>
+                  People from your other groups appear here so you can invite them without sending a link.
+                </Text>
+              </View>
+            ) : (
+              <View style={styles.card}>
+                {contacts.map((contact, idx) => {
+                  const isAsked = askedIds.has(contact.person.id);
+                  const isAsking = askingId === contact.person.id;
+                  const commonGroup = allGroups.find(g => g.id === contact.commonGroupId);
+                  const avatarUrl = commonGroup
+                    ? resolveGroupBlobUrl(
+                        contact.person.photo,
+                        groupsService.hostsOf(commonGroup),
+                        commonGroup.last_working_host_id,
+                      )
+                    : null;
+                  return (
+                    <View
+                      key={contact.person.id}
+                      style={[
+                        styles.personRow,
+                        idx < contacts.length - 1 && styles.divider,
+                      ]}
+                    >
+                      <GroupAvatar
+                        name={contact.person.name}
+                        photoUrl={avatarUrl}
+                        size={42}
+                      />
+                      <View style={styles.personInfo}>
+                        <Text style={styles.personName} numberOfLines={1}>
+                          {contact.person.name}
+                        </Text>
+                        <Text style={styles.personMeta} numberOfLines={1}>
+                          In {contact.commonGroupName}
+                        </Text>
+                      </View>
+                      <TouchableOpacity
+                        style={[
+                          styles.sendButton,
+                          isAsked && styles.sentButton,
+                          isAsking && styles.buttonDisabled,
+                        ]}
+                        onPress={() => handleAskContact(contact)}
+                        disabled={isAsked || isAsking}
+                        accessibilityRole="button"
+                        accessibilityLabel={
+                          isAsked ? `Invited ${contact.person.name}` : `Ask ${contact.person.name}`
+                        }
+                      >
+                        {isAsking ? (
+                          <ActivityIndicator size="small" color="#fff" />
+                        ) : (
+                          <Text style={[styles.sendButtonText, isAsked && styles.sentButtonText]}>
+                            {isAsked ? 'Asked' : 'Ask'}
+                          </Text>
+                        )}
+                      </TouchableOpacity>
+                    </View>
+                  );
+                })}
+              </View>
+            )}
+          </View>
         )}
       </ScrollView>
 
       <ConfirmDialog
-        visible={revokeTarget !== null}
-        title="Cancel invite link?"
-        message="Anyone who tries to open this link or QR code after you cancel it won’t be able to join."
+        visible={cancelTarget !== null}
+        title="Cancel invite?"
+        message="Anyone who tries to use this invite after you cancel it won’t be able to join."
         confirmText="Cancel invite"
         destructive
-        loading={revoking}
+        loading={cancelling}
         icon="close-circle-outline"
-        onCancel={() => setRevokeTarget(null)}
-        onConfirm={confirmRevokeInvite}
+        onCancel={() => setCancelTarget(null)}
+        onConfirm={confirmCancelInvite}
       />
 
       <CustomToast
@@ -478,7 +462,7 @@ const AddPeopleScreen = ({ navigation, route }: Props) => {
         type={toast.type}
         onHide={() => setToast(prev => ({ ...prev, visible: false }))}
       />
-    </KeyboardAvoidingView>
+    </View>
   );
 };
 
@@ -546,22 +530,26 @@ const styles = StyleSheet.create({
     paddingHorizontal: 20,
     paddingBottom: 48,
   },
-  searchBox: {
-    flexDirection: 'row',
+  loadingBox: {
+    paddingTop: 48,
     alignItems: 'center',
-    backgroundColor: colors.backgroundCard,
-    borderWidth: 1,
-    borderColor: colors.border,
-    borderRadius: 12,
-    paddingHorizontal: 14,
-    paddingVertical: 12,
+  },
+  warningBox: {
+    flexDirection: 'row',
     gap: 8,
+    alignItems: 'center',
+    backgroundColor: `${colors.warning}1A`,
+    borderWidth: 1,
+    borderColor: `${colors.warning}40`,
+    borderRadius: 12,
+    padding: 12,
     marginBottom: 14,
   },
-  searchInput: {
+  warningText: {
     flex: 1,
-    color: colors.text,
-    fontSize: 16,
+    fontSize: 13,
+    color: colors.textSecondary,
+    lineHeight: 18,
   },
   card: {
     backgroundColor: colors.backgroundCard,
@@ -591,11 +579,6 @@ const styles = StyleSheet.create({
     alignItems: 'center',
     gap: 8,
   },
-  loadingCard: {
-    padding: 28,
-    alignItems: 'center',
-    gap: 10,
-  },
   emptyTitle: {
     fontSize: 16,
     fontWeight: '600',
@@ -622,7 +605,7 @@ const styles = StyleSheet.create({
     borderWidth: 1,
     borderRadius: 10,
     padding: 10,
-    marginBottom: 12,
+    marginTop: 12,
   },
   errorText: {
     flex: 1,
@@ -647,7 +630,7 @@ const styles = StyleSheet.create({
     fontWeight: '600',
     color: colors.text,
   },
-  personHandle: {
+  personMeta: {
     fontSize: 12,
     color: colors.textMuted,
     marginTop: 2,
@@ -798,7 +781,7 @@ const styles = StyleSheet.create({
   },
   cancelInviteText: {
     color: colors.error,
-    fontSize: 12,
+    fontSize: 13,
     fontWeight: '600',
   },
 });

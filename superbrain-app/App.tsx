@@ -21,8 +21,9 @@ import AIProviderScreen from './src/screens/AIProviderScreen';
 import InstagramScreen from './src/screens/InstagramScreen';
 import DataImportExportScreen from './src/screens/DataImportExportScreen';
 import QRScannerScreen from './src/screens/QRScannerScreen';
-import AddHubScreen from './src/screens/AddHubScreen';
-import HubProfileScreen from './src/screens/HubProfileScreen';
+import ProfileScreen from './src/screens/ProfileScreen';
+import ServerHostingScreen from './src/screens/ServerHostingScreen';
+import BlockedPeopleScreen from './src/screens/BlockedPeopleScreen';
 import GroupDetailScreen from './src/screens/GroupDetailScreen';
 import AddPeopleScreen from './src/screens/AddPeopleScreen';
 import GroupRequestsScreen from './src/screens/GroupRequestsScreen';
@@ -30,8 +31,8 @@ import InviteJoinScreen from './src/screens/InviteJoinScreen';
 
 // API Service
 import apiService from './src/services/api';
-import { parseDeepLink, ParsedDeepLink } from './src/services/hubAddress';
-import hubsService from './src/services/hubs';
+import { parseDeepLink, ParsedDeepLink } from './src/services/groupAddress';
+import groupsService from './src/services/groups';
 import localDb from './src/services/localDb';
 import outboxBridge from './src/services/outboxBridge';
 import { noteOpenedBy } from './src/services/shareLink';
@@ -54,12 +55,17 @@ export type RootStackParamList = {
   Instagram: undefined;
   DataImportExport: undefined;
   QRScanner: undefined;
-  AddHub: { prefillOrigin?: string; inviteCode?: string; returnToInvite?: boolean } | undefined;
-  HubProfile: { hubOrigin: string };
-  GroupDetail: { hubOrigin: string; groupId: string };
-  AddPeople: { hubOrigin: string; groupId: string; groupName: string };
+  Profile: {
+    mode?: 'setup' | 'edit';
+    nextScreen?: 'InviteJoin' | 'Library' | 'GroupRequests';
+    inviteRawLink?: string;
+  } | undefined;
+  ServerHosting: undefined;
+  BlockedPeople: undefined;
+  GroupDetail: { groupId: string };
+  AddPeople: { groupId: string; groupName: string };
   GroupRequests: undefined;
-  InviteJoin: { hubOrigin?: string; code?: string; rawLink?: string } | undefined;
+  InviteJoin: { rawLink?: string } | undefined;
 };
 
 const Stack = createNativeStackNavigator<RootStackParamList>();
@@ -79,8 +85,7 @@ export default function App() {
       navigationRef.current.navigate('ShareHandler', { url: parsed.url ?? undefined, share: Date.now() });
     } else if (parsed.type === 'invite') {
       navigationRef.current.navigate('InviteJoin', {
-        hubOrigin: parsed.hubOrigin,
-        code: parsed.code,
+        rawLink: parsed.rawLink,
       });
     } else if (parsed.type === 'invite_invalid') {
       Alert.alert('Invalid invite link', parsed.reason);
@@ -89,30 +94,15 @@ export default function App() {
     } else if (parsed.type === 'group') {
       (async () => {
         try {
-          const signedIn = await hubsService.isSignedInTo(parsed.hubOrigin);
-          if (!signedIn) {
+          const cached = await localDb.getGroup(parsed.groupId);
+          if (!cached) {
             Alert.alert(
-              'Not signed in',
-              `You aren't signed in to ${parsed.hubOrigin}. Add that hub in Settings to open this group.`,
+              'Group unavailable',
+              "You're not a member of this group on this phone.",
             );
             return;
           }
-          const cached = await localDb.getHubGroup(parsed.hubOrigin, parsed.groupId);
-          if (!cached) {
-            // Check once with the hub in case the group was just joined
-            try {
-              const fresh = await hubsService.getClient(parsed.hubOrigin).getGroup(parsed.groupId);
-              await localDb.upsertHubGroups(parsed.hubOrigin, [fresh]);
-            } catch {
-              Alert.alert(
-                'Group unavailable',
-                "You're not a member of this group, or it could not be reached.",
-              );
-              return;
-            }
-          }
           navigationRef.current?.navigate('GroupDetail', {
-            hubOrigin: parsed.hubOrigin,
             groupId: parsed.groupId,
           });
         } catch {
@@ -120,17 +110,7 @@ export default function App() {
         }
       })();
     } else if (parsed.type === 'requests') {
-      (async () => {
-        const hubs = await hubsService.loadHubs();
-        if (hubs.length === 0) {
-          Alert.alert(
-            'No hub connected',
-            'Add a hub in Settings to see group requests.',
-          );
-          return;
-        }
-        navigationRef.current?.navigate('GroupRequests');
-      })();
+      navigationRef.current?.navigate('GroupRequests');
     }
   };
 
@@ -212,13 +192,13 @@ export default function App() {
         console.log('App.tsx - NO URL DETECTED (getInitialURL returned null)');
       }
       
-      // Initialize API service and hub registry in parallel
+      // Initialize API service and group profile state in parallel
       await Promise.all([
         apiService.initialize(),
-        hubsService.loadHubs(),
+        groupsService.load(),
       ]);
 
-      // Connect the native Android outbox (syncs server/hubs, migrates keys, hands over old queue)
+      // Connect the native Android outbox (syncs server/groups, hands over old queue)
       outboxBridge.initialize().catch(err => {
         console.warn('Outbox initialization error:', err);
       });
@@ -366,13 +346,18 @@ export default function App() {
             options={{ animation: 'slide_from_bottom' }}
           />
           <Stack.Screen
-            name="AddHub"
-            component={AddHubScreen}
+            name="Profile"
+            component={ProfileScreen}
             options={{ animation: 'slide_from_right' }}
           />
           <Stack.Screen
-            name="HubProfile"
-            component={HubProfileScreen}
+            name="ServerHosting"
+            component={ServerHostingScreen}
+            options={{ animation: 'slide_from_right' }}
+          />
+          <Stack.Screen
+            name="BlockedPeople"
+            component={BlockedPeopleScreen}
             options={{ animation: 'slide_from_right' }}
           />
           <Stack.Screen

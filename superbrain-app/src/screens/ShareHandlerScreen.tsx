@@ -22,7 +22,7 @@ import { colors } from '../theme/colors';
 import apiService from '../services/api';
 import postsCache from '../services/postsCache';
 import localDb from '../services/localDb';
-import hubsService from '../services/hubs';
+import groupsService from '../services/groups';
 import groupPrefsService from '../services/groupPrefs';
 import outboxBridge from '../services/outboxBridge';
 import * as nativeOutbox from '../services/nativeOutbox';
@@ -36,27 +36,23 @@ import {
 } from '../services/notificationService';
 import {
   MAX_GROUPS_PER_SHARE,
-  buildHubShareItems,
   formatSaveButtonLabel,
   pickQuickGroups,
 } from '../services/groupLogic';
 import {
   GroupPreferencesMap,
-  HubGroupRecord,
-  SavedHub,
-  groupPrefKey,
-} from '../services/hubTypes';
-import { formatHubError } from '../services/hubFormat';
-import { randomUuidV4 } from '../services/uuid';
+  LocalGroupRecord,
+} from '../services/groupTypes';
+import { resolveGroupBlobUrl } from '../services/groupAddress';
+import { formatGroupError } from '../services/groupFormat';
 import { Post, Collection } from '../types';
-import HubAvatar from '../components/HubAvatar';
+import GroupAvatar from '../components/GroupAvatar';
 import CustomToast from '../components/CustomToast';
 import { getCollectionIconName, getCollectionIconColor } from '../constants/icons';
 
 type Props = NativeStackScreenProps<RootStackParamList, 'ShareHandler'>;
 
 type SelectedGroup = {
-  origin: string;
   groupId: string;
   name: string;
 };
@@ -64,7 +60,6 @@ type SelectedGroup = {
 type SavedConfirmation = {
   message: string;
   entryId: string | null;
-  legacyHubShares: { origin: string; shareId: string }[];
   shortcode: string;
   hadBefore: boolean;
   addedCollectionId: string | null;
@@ -85,8 +80,7 @@ const ShareHandlerScreen = ({ route, navigation }: Props) => {
   const [selectedCollectionId, setSelectedCollectionId] = useState<string | null>(null);
 
   // Groups state
-  const [hubs, setHubs] = useState<SavedHub[]>([]);
-  const [groups, setGroups] = useState<HubGroupRecord[]>([]);
+  const [groups, setGroups] = useState<LocalGroupRecord[]>([]);
   const [groupPrefs, setGroupPrefs] = useState<GroupPreferencesMap>({});
   const [selectedGroups, setSelectedGroups] = useState<SelectedGroup[]>([]);
   const [groupOnly, setGroupOnly] = useState(false);
@@ -98,7 +92,6 @@ const ShareHandlerScreen = ({ route, navigation }: Props) => {
   const [creatingGroup, setCreatingGroup] = useState(false);
   const [showNewGroupRow, setShowNewGroupRow] = useState(false);
   const [newGroupName, setNewGroupName] = useState('');
-  const [newGroupHubOrigin, setNewGroupHubOrigin] = useState('');
   const [newGroupError, setNewGroupError] = useState<string | null>(null);
 
   const [isSaving, setIsSaving] = useState(false);
@@ -166,23 +159,18 @@ const ShareHandlerScreen = ({ route, navigation }: Props) => {
 
   const loadGroupsContext = async () => {
     try {
-      const [loadedHubs, cachedGroups, prefs, defaultGroupOnly, token, baseUrl] =
+      const [cachedGroups, prefs, defaultGroupOnly, token, baseUrl] =
         await Promise.all([
-          hubsService.loadHubs(),
-          hubsService.getCachedGroups(),
+          localDb.getGroups(),
           groupPrefsService.getPrefs(),
           groupPrefsService.getGroupOnlyDefault(),
           apiService.getApiToken(),
           apiService.getBaseUrl(),
         ]);
-      setHubs(loadedHubs);
       setGroups(cachedGroups);
       setGroupPrefs(prefs);
       setGroupOnly(defaultGroupOnly);
       setHasServer(Boolean(token && baseUrl));
-      if (loadedHubs.length > 0) {
-        setNewGroupHubOrigin(loadedHubs[0].origin);
-      }
     } catch {
       // Non-fatal: share sheet still works for personal saves
     }
@@ -328,15 +316,13 @@ const ShareHandlerScreen = ({ route, navigation }: Props) => {
     }
   }, [showCollections]);
 
-  const isGroupSelected = (origin: string, groupId: string) =>
-    selectedGroups.some(g => g.origin === origin && g.groupId === groupId);
+  const isGroupSelected = (groupId: string) =>
+    selectedGroups.some(g => g.groupId === groupId);
 
-  const toggleGroup = (group: HubGroupRecord) => {
+  const toggleGroup = (group: LocalGroupRecord) => {
     if (isSaving || confirmation) return;
-    if (isGroupSelected(group.hub_origin, group.id)) {
-      setSelectedGroups(prev =>
-        prev.filter(g => !(g.origin === group.hub_origin && g.groupId === group.id)),
-      );
+    if (isGroupSelected(group.id)) {
+      setSelectedGroups(prev => prev.filter(g => g.groupId !== group.id));
       return;
     }
     if (selectedGroups.length >= MAX_GROUPS_PER_SHARE) {
@@ -345,7 +331,7 @@ const ShareHandlerScreen = ({ route, navigation }: Props) => {
     }
     setSelectedGroups(prev => [
       ...prev,
-      { origin: group.hub_origin, groupId: group.id, name: group.name },
+      { groupId: group.id, name: group.name },
     ]);
   };
 
@@ -356,43 +342,41 @@ const ShareHandlerScreen = ({ route, navigation }: Props) => {
       setNewGroupError('Group name must be 1 to 50 characters.');
       return;
     }
-    const targetOrigin = newGroupHubOrigin || hubs[0]?.origin;
-    if (!targetOrigin) return;
+    if (!hasServer) {
+      setNewGroupError('Connect your own server in Settings to create a group.');
+      return;
+    }
 
     setCreatingGroup(true);
     setNewGroupError(null);
     try {
-      const created = await hubsService.getClient(targetOrigin).createGroup(trimmed);
-      await localDb.upsertHubGroups(targetOrigin, [created]);
-      const updatedGroups = await hubsService.getCachedGroups();
+      const created = await groupsService.createGroup(trimmed);
+      const updatedGroups = await localDb.getGroups();
       setGroups(updatedGroups);
       setNewGroupName('');
       setShowNewGroupRow(false);
-      await groupPrefsService.publishShareTargets();
       requestGroupNotificationPermissionOnce().catch(() => {});
 
-      const record: HubGroupRecord = { ...created, hub_origin: targetOrigin };
       if (selectedGroups.length < MAX_GROUPS_PER_SHARE) {
         setSelectedGroups(prev => [
           ...prev,
-          { origin: record.hub_origin, groupId: record.id, name: record.name },
+          { groupId: created.id, name: created.name },
         ]);
       }
       showToast('Group created.', 'success');
     } catch (err) {
-      setNewGroupError(formatHubError(err, 'Could not create group.'));
+      setNewGroupError(formatGroupError(err, 'Could not create group.'));
     } finally {
       setCreatingGroup(false);
     }
   };
 
-  const hasGroupsSection = hubs.length > 0 || groups.length > 0;
+  const hasGroupsSection = groups.length > 0 || hasServer;
   const effectiveGroupOnly = selectedGroups.length > 0 && groupOnly;
   const collectionsDisabled = effectiveGroupOnly;
 
   const quickGroups = pickQuickGroups(groups, groupPrefs, 3);
   const selectedNames = selectedGroups.map(g => g.name);
-  const hubNameByOrigin = new Map(hubs.map(h => [h.origin, h.name]));
 
   const filteredAllGroups = groups.filter(
     g => groupSearch === '' || g.name.toLowerCase().includes(groupSearch.trim().toLowerCase()),
@@ -443,9 +427,8 @@ const ShareHandlerScreen = ({ route, navigation }: Props) => {
         }
       }
 
-      const hubItems = buildHubShareItems(selectedGroups);
+      const groupIds = selectedGroups.map(g => g.groupId);
       let entryId: string | null = null;
-      const legacyHubShares: { origin: string; shareId: string }[] = [];
 
       if (nativeOutbox.isAvailable) {
         entryId = await outboxBridge.enqueueSave({
@@ -456,7 +439,7 @@ const ShareHandlerScreen = ({ route, navigation }: Props) => {
           contentType: post.content_type,
           personal: savePersonal,
           hadBefore,
-          hubs: hubItems,
+          groupIds,
         });
       } else {
         // Fallback when native Android module is unavailable
@@ -471,24 +454,10 @@ const ShareHandlerScreen = ({ route, navigation }: Props) => {
           });
           postsCache.sendPendingAnalysis(shortcode);
         }
-        for (const item of hubItems) {
-          const newShareId = randomUuidV4();
-          legacyHubShares.push({ origin: item.origin, shareId: newShareId });
-          hubsService
-            .getClient(item.origin)
-            .shareToGroups(newShareId, {
-              url: post.url,
-              title: cleanTitle || undefined,
-              group_ids: item.groupIds,
-            })
-            .catch(err => {
-              console.warn('Direct group share failed:', err);
-            });
-        }
       }
 
       if (selectedGroups.length > 0) {
-        await groupPrefsService.markGroupsUsed(selectedGroups);
+        await groupPrefsService.markGroupsUsed(groupIds);
       }
 
       if (savePersonal) {
@@ -508,7 +477,6 @@ const ShareHandlerScreen = ({ route, navigation }: Props) => {
       setConfirmation({
         message,
         entryId,
-        legacyHubShares,
         shortcode,
         hadBefore,
         addedCollectionId,
@@ -540,11 +508,6 @@ const ShareHandlerScreen = ({ route, navigation }: Props) => {
         if (confirmation.personalSaved && !confirmation.hadBefore) {
           await postsCache.removePendingAnalysis(confirmation.shortcode);
         }
-        await Promise.all(
-          confirmation.legacyHubShares.map(s =>
-            hubsService.getClient(s.origin).undoShare(s.shareId).catch(() => {}),
-          ),
-        );
       }
 
       // Always remove a newly created placeholder, NEVER a post the user already had
@@ -756,7 +719,7 @@ const ShareHandlerScreen = ({ route, navigation }: Props) => {
           </View>
         ) : (
           <>
-            {/* Quick groups (only shown when signed in to a hub or cached groups exist) */}
+            {/* Quick groups */}
             {hasGroupsSection && (
               <View style={styles.groupsSection}>
                 <View style={styles.groupsHeader}>
@@ -795,23 +758,28 @@ const ShareHandlerScreen = ({ route, navigation }: Props) => {
                     contentContainerStyle={styles.quickGroupsRow}
                   >
                     {quickGroups.map(group => {
-                      const selected = isGroupSelected(group.hub_origin, group.id);
-                      const pinned = Boolean(
-                        groupPrefs[groupPrefKey(group.hub_origin, group.id)]?.pinned,
+                      const selected = isGroupSelected(group.id);
+                      const disabled = !selected && selectedGroups.length >= MAX_GROUPS_PER_SHARE;
+                      const pinned = Boolean(groupPrefs[group.id]?.pinned);
+                      const photoUrl = resolveGroupBlobUrl(
+                        group.photo,
+                        groupsService.hostsOf(group),
+                        group.last_working_host_id,
                       );
                       return (
                         <TouchableOpacity
-                          key={groupPrefKey(group.hub_origin, group.id)}
+                          key={group.id}
                           style={[
                             styles.quickGroupChip,
                             selected && styles.quickGroupChipSelected,
+                            disabled && styles.collectionCardDisabled,
                           ]}
                           onPress={() => toggleGroup(group)}
-                          disabled={isSaving}
+                          disabled={isSaving || disabled}
                           accessibilityRole="button"
-                          accessibilityState={{ selected }}
+                          accessibilityState={{ selected, disabled }}
                         >
-                          <HubAvatar name={group.name} photoUrl={group.photo_url} size={28} />
+                          <GroupAvatar name={group.name} photoUrl={photoUrl} size={28} />
                           <Text
                             style={[
                               styles.quickGroupName,
@@ -968,26 +936,32 @@ const ShareHandlerScreen = ({ route, navigation }: Props) => {
                 </Text>
               ) : (
                 filteredAllGroups.map(group => {
-                  const selected = isGroupSelected(group.hub_origin, group.id);
-                  const pinned = Boolean(
-                    groupPrefs[groupPrefKey(group.hub_origin, group.id)]?.pinned,
+                  const selected = isGroupSelected(group.id);
+                  const disabled = !selected && selectedGroups.length >= MAX_GROUPS_PER_SHARE;
+                  const pinned = Boolean(groupPrefs[group.id]?.pinned);
+                  const photoUrl = resolveGroupBlobUrl(
+                    group.photo,
+                    groupsService.hostsOf(group),
+                    group.last_working_host_id,
                   );
                   return (
                     <TouchableOpacity
-                      key={groupPrefKey(group.hub_origin, group.id)}
-                      style={[styles.groupRow, selected && styles.groupRowSelected]}
+                      key={group.id}
+                      style={[
+                        styles.groupRow,
+                        selected && styles.groupRowSelected,
+                        disabled && styles.collectionCardDisabled,
+                      ]}
                       onPress={() => toggleGroup(group)}
+                      disabled={disabled}
                     >
-                      <HubAvatar name={group.name} photoUrl={group.photo_url} size={38} />
+                      <GroupAvatar name={group.name} photoUrl={photoUrl} size={38} />
                       <View style={styles.groupRowInfo}>
                         <Text style={styles.groupRowName} numberOfLines={1}>
                           {group.name}
                         </Text>
                         <Text style={styles.groupRowMeta} numberOfLines={1}>
-                          {group.member_count} {group.member_count === 1 ? 'member' : 'members'}
-                          {hubs.length > 1
-                            ? ` · ${hubNameByOrigin.get(group.hub_origin) ?? group.hub_origin}`
-                            : ''}
+                          {group.members.length} {group.members.length === 1 ? 'member' : 'members'}
                           {pinned ? ' · Pinned' : ''}
                         </Text>
                       </View>
@@ -1004,33 +978,6 @@ const ShareHandlerScreen = ({ route, navigation }: Props) => {
 
             {showNewGroupRow ? (
               <View style={styles.newGroupBox}>
-                {hubs.length > 1 && (
-                  <ScrollView
-                    horizontal
-                    showsHorizontalScrollIndicator={false}
-                    style={styles.hubPickerRow}
-                  >
-                    {hubs.map(h => (
-                      <TouchableOpacity
-                        key={h.origin}
-                        style={[
-                          styles.hubPickerChip,
-                          newGroupHubOrigin === h.origin && styles.hubPickerChipActive,
-                        ]}
-                        onPress={() => setNewGroupHubOrigin(h.origin)}
-                      >
-                        <Text
-                          style={[
-                            styles.hubPickerChipText,
-                            newGroupHubOrigin === h.origin && styles.hubPickerChipTextActive,
-                          ]}
-                        >
-                          {h.name}
-                        </Text>
-                      </TouchableOpacity>
-                    ))}
-                  </ScrollView>
-                )}
                 <View style={styles.newGroupInputRow}>
                   <TextInput
                     style={styles.newGroupInput}
@@ -1063,7 +1010,7 @@ const ShareHandlerScreen = ({ route, navigation }: Props) => {
                 <TouchableOpacity
                   style={styles.newGroupTrigger}
                   onPress={() => setShowNewGroupRow(true)}
-                  disabled={hubs.length === 0}
+                  disabled={!hasServer}
                 >
                   <Ionicons name="add-circle-outline" size={20} color={colors.primaryLight} />
                   <Text style={styles.newGroupTriggerText}>New group</Text>
@@ -1512,10 +1459,10 @@ const styles = StyleSheet.create({
     borderTopColor: colors.border,
     gap: 8,
   },
-  hubPickerRow: {
+  serverPickerRow: {
     marginBottom: 4,
   },
-  hubPickerChip: {
+  serverPickerChip: {
     paddingHorizontal: 12,
     paddingVertical: 6,
     borderRadius: 8,
@@ -1524,16 +1471,16 @@ const styles = StyleSheet.create({
     borderColor: colors.border,
     marginRight: 8,
   },
-  hubPickerChipActive: {
+  serverPickerChipActive: {
     borderColor: colors.primary,
     backgroundColor: `${colors.primary}20`,
   },
-  hubPickerChipText: {
+  serverPickerChipText: {
     color: colors.textSecondary,
     fontSize: 12,
     fontWeight: '600',
   },
-  hubPickerChipTextActive: {
+  serverPickerChipTextActive: {
     color: colors.primaryLight,
   },
   newGroupInputRow: {

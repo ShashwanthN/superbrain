@@ -18,9 +18,9 @@ import { NativeStackNavigationProp } from '@react-navigation/native-stack';
 import apiService from '../services/api';
 import localDb from '../services/localDb';
 import postsCache from '../services/postsCache';
-import hubsService from '../services/hubs';
+import groupsService from '../services/groups';
 import groupPrefsService from '../services/groupPrefs';
-import { SavedHub } from '../services/hubTypes';
+import { LocalProfile } from '../services/groupTypes';
 import CustomToast from '../components/CustomToast';
 import { RootStackParamList } from '../../App';
 import { QueueStatus } from '../types';
@@ -80,9 +80,12 @@ const SettingsScreen = () => {
   const [saving, setSaving] = useState(false);
   const [connectionStatus, setConnectionStatus] = useState<'connected' | 'disconnected'>('disconnected');
   const [queueStatus, setQueueStatus] = useState<QueueStatus | null>(null);
-  const [hubs, setHubs] = useState<SavedHub[]>([]);
+  const [hasIdentity, setHasIdentity] = useState(false);
+  const [groupProfile, setGroupProfile] = useState<LocalProfile | null>(null);
   const [incomingRequestCount, setIncomingRequestCount] = useState(0);
+  const [blockedCount, setBlockedCount] = useState(0);
   const [groupOnlyDefault, setGroupOnlyDefault] = useState(false);
+  const [hasOwnServer, setHasOwnServer] = useState(false);
   const [flushingRetry, setFlushingRetry] = useState(false);
   const [resettingDb, setResettingDb] = useState(false);
   const [toast, setToast] = useState({ visible: false, message: '', type: 'info' as 'success' | 'error' | 'warning' | 'info' });
@@ -98,37 +101,35 @@ const SettingsScreen = () => {
 
   useEffect(() => {
     loadSettings();
-    loadHubsSummary();
-    const unsubHubs = hubsService.subscribe(event => {
-      setHubs(event.hubs);
-      if (event.signedOutHub?.reason === 'unauthorized') {
-        setToast({
-          visible: true,
-          message: `Signed out of ${event.signedOutHub.name} — please sign in again.`,
-          type: 'warning',
-        });
-      }
-      hubsService.getCachedRequests().then(r => setIncomingRequestCount(r.incomingCount)).catch(() => {});
+    loadGroupsSummary();
+    const unsubGroups = groupsService.subscribe(event => {
+      setHasIdentity(Boolean(event.identity));
+      setGroupProfile(event.profile);
     });
     const unsubFocus = navigation.addListener('focus', () => {
-      loadHubsSummary();
+      loadGroupsSummary();
     });
     return () => {
-      unsubHubs();
+      unsubGroups();
       unsubFocus();
     };
   }, [navigation]);
 
-  const loadHubsSummary = async () => {
+  const loadGroupsSummary = async () => {
     try {
-      const [list, cached, defaultGroupOnly] = await Promise.all([
-        hubsService.loadHubs(),
-        hubsService.getCachedRequests(),
+      const [id, profile, askCount, blocked, defaultGroupOnly] = await Promise.all([
+        groupsService.getIdentity(),
+        groupsService.getProfile(),
+        localDb.getVisibleAskCount(),
+        localDb.getBlockedPeople(),
         groupPrefsService.getGroupOnlyDefault(),
       ]);
-      setHubs(list);
-      setIncomingRequestCount(cached.incomingCount);
+      setHasIdentity(Boolean(id));
+      setGroupProfile(profile);
+      setIncomingRequestCount(askCount);
+      setBlockedCount(blocked.length);
       setGroupOnlyDefault(defaultGroupOnly);
+      setHasOwnServer(Boolean(apiService.getCurrentServerConfig()));
     } catch {
       // non-fatal
     }
@@ -228,6 +229,7 @@ const SettingsScreen = () => {
       if (status !== null) {
         setConnectionStatus('connected');
         setQueueStatus(status);
+        setHasOwnServer(true);
         setToast({ visible: true, message: 'Connected successfully', type: 'success' });
       } else {
         setConnectionStatus('disconnected');
@@ -267,6 +269,7 @@ const SettingsScreen = () => {
       if (status !== null) {
         setConnectionStatus('connected');
         setQueueStatus(status);
+        setHasOwnServer(true);
         setToast({ visible: true, message: 'Connected via QR code!', type: 'success' });
       } else {
         setConnectionStatus('disconnected');
@@ -496,77 +499,86 @@ const SettingsScreen = () => {
           </TouchableOpacity>
         </View>
 
-        {/* Groups & Hubs */}
+        {/* Groups */}
         <View style={styles.section}>
-          <Text style={styles.sectionTitle}>Groups & Hubs</Text>
-
-          {hubs.map(hub => (
-            <SettingsItem
-              key={hub.origin}
-              icon="globe-outline"
-              iconColor="#6366f1"
-              title={hub.name}
-              subtitle={hub.me.handle ? `@${hub.me.handle} · ${hub.origin}` : `${hub.me.email} · ${hub.origin}`}
-              onPress={() => navigation.navigate('HubProfile', { hubOrigin: hub.origin })}
-            />
-          ))}
+          <Text style={styles.sectionTitle}>Groups</Text>
 
           <SettingsItem
-            icon="add-circle-outline"
-            iconColor="#8b5cf6"
-            title={hubs.length === 0 ? 'Add a hub' : 'Add another hub'}
+            icon="person-circle-outline"
+            iconColor="#6366f1"
+            title={hasIdentity ? 'Your profile' : 'Set up your profile'}
             subtitle={
-              hubs.length === 0
-                ? 'Optional: sign in to a hub to share saves with groups'
-                : 'Use groups across more than one hub'
+              hasIdentity
+                ? groupProfile?.name || 'Name, photo, and recovery code'
+                : 'Choose a name and optional photo for groups'
             }
-            onPress={() => navigation.navigate('AddHub')}
+            onPress={() =>
+              navigation.navigate('Profile', { mode: hasIdentity ? 'edit' : 'setup' })
+            }
           />
 
-          {hubs.length > 0 && (
-            <SettingsItem
-              icon="mail-unread-outline"
-              iconColor="#f59e0b"
-              title="Group requests"
-              subtitle={
-                incomingRequestCount > 0
-                  ? `${incomingRequestCount} incoming ${incomingRequestCount === 1 ? 'request' : 'requests'}`
-                  : 'View incoming and sent requests'
-              }
-              onPress={() => navigation.navigate('GroupRequests')}
-              showBadge={incomingRequestCount > 0}
-              badgeText={`${incomingRequestCount}`}
-            />
-          )}
+          <SettingsItem
+            icon="mail-unread-outline"
+            iconColor="#f59e0b"
+            title="Group requests"
+            subtitle={
+              incomingRequestCount > 0
+                ? `${incomingRequestCount} open ${incomingRequestCount === 1 ? 'request' : 'requests'}`
+                : 'View requests from your other groups'
+            }
+            onPress={() => navigation.navigate('GroupRequests')}
+            showBadge={incomingRequestCount > 0}
+            badgeText={`${incomingRequestCount}`}
+          />
 
           <SettingsItem
             icon="link-outline"
             iconColor="#10b981"
-            title="Open invite link"
-            subtitle="Paste a link or scan a QR code to join a group"
+            title="Join with invite link"
+            subtitle="Paste a link or scan a QR code"
             onPress={() => navigation.navigate('InviteJoin')}
           />
 
-          {hubs.length > 0 && (
-            <View style={styles.settingsItem}>
-              <View style={[styles.settingsIcon, { backgroundColor: '#6366f120' }]}>
-                <Ionicons name="eye-off-outline" size={22} color="#6366f1" />
-              </View>
-              <View style={styles.settingsItemContent}>
-                <Text style={styles.settingsItemTitle}>Group only by default</Text>
-                <Text style={styles.settingsItemSubtitle}>
-                  Keep group shares out of your own library unless turned off
-                </Text>
-              </View>
-              <Switch
-                value={groupOnlyDefault}
-                onValueChange={handleToggleGroupOnlyDefault}
-                trackColor={{ false: colors.border, true: colors.primary }}
-                thumbColor="#fff"
-                accessibilityLabel="Group only by default"
-              />
-            </View>
+          <SettingsItem
+            icon="ban-outline"
+            iconColor="#ef4444"
+            title="Blocked people"
+            subtitle={
+              blockedCount > 0
+                ? `${blockedCount} blocked`
+                : 'Hide requests from specific people'
+            }
+            onPress={() => navigation.navigate('BlockedPeople')}
+          />
+
+          {hasOwnServer && (
+            <SettingsItem
+              icon="server-outline"
+              iconColor="#8b5cf6"
+              title="Server hosting"
+              subtitle="Address friends use, daily limit, and hosted groups"
+              onPress={() => navigation.navigate('ServerHosting')}
+            />
           )}
+
+          <View style={styles.settingsItem}>
+            <View style={[styles.settingsIcon, { backgroundColor: '#6366f120' }]}>
+              <Ionicons name="eye-off-outline" size={22} color="#6366f1" />
+            </View>
+            <View style={styles.settingsItemContent}>
+              <Text style={styles.settingsItemTitle}>Group only by default</Text>
+              <Text style={styles.settingsItemSubtitle}>
+                Keep group shares out of your own library unless turned off
+              </Text>
+            </View>
+            <Switch
+              value={groupOnlyDefault}
+              onValueChange={handleToggleGroupOnlyDefault}
+              trackColor={{ false: colors.border, true: colors.primary }}
+              thumbColor="#fff"
+              accessibilityLabel="Group only by default"
+            />
+          </View>
         </View>
 
         {/* Settings Menu */}

@@ -1,16 +1,16 @@
 import React, { useState, useEffect } from 'react';
 import { View, Text, Image, StyleSheet } from 'react-native';
 import { colors } from '../theme/colors';
-import { getInitials } from '../services/hubFormat';
+import { getInitials } from '../services/groupFormat';
 
-interface HubAvatarProps {
+interface GroupAvatarProps {
   name: string;
   photoUrl?: string | null;
   size?: number;
   backgroundColor?: string;
 }
 
-const HubAvatar: React.FC<HubAvatarProps> = ({
+const GroupAvatar: React.FC<GroupAvatarProps> = ({
   name,
   photoUrl,
   size = 44,
@@ -72,4 +72,4 @@ const styles = StyleSheet.create({
   },
 });
 
-export default HubAvatar;
+export default GroupAvatar;

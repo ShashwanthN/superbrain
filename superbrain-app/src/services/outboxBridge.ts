@@ -2,22 +2,21 @@
  * Connects the React Native app to the native Android outbox (nativeOutbox.ts).
  *
  * When nativeOutbox.isAvailable is true:
- *  - Keeps setServer() synced with apiService at startup and on every URL/token change.
- *  - Listens to onHubSignedOut and signs out locally.
- *  - Hands over any legacy items still sitting in AsyncStorage (@superbrain_pending_analyses)
- *    with a fixed deterministic UUID per item, removing from the old queue only after enqueue().
+ *  - Keeps setServer() synced with apiService at startup and on every URL/token change,
+ *    including `hostId` from GET /host (404 on older servers -> no hostId).
+ *  - Keeps setGroups(), setPreferences(), and setShareTargets() synced.
+ *  - Hands over any legacy items still sitting in AsyncStorage (@superbrain_pending_analyses).
  *  - Applies outbox results (oneTap shares, shortcode moves, analyzing/complete/failed, undo)
  *    on startup and on onOutboxChanged, then forgets finished entries.
- *
- * When nativeOutbox.isAvailable is false, everything falls back cleanly to JS sending.
  */
 
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import apiService from './api';
-import hubsService from './hubs';
+import groupsService from './groups';
 import localDb from './localDb';
 import postsCache from './postsCache';
 import groupPrefsService from './groupPrefs';
+import groupSyncService from './groupSync';
 import * as nativeOutbox from './nativeOutbox';
 import {
   KnownOutboxMeta,
@@ -51,6 +50,8 @@ class OutboxBridge {
   });
   private subscriptions: nativeOutbox.Subscription[] = [];
   private unsubscribeServerConfig: (() => void) | null = null;
+  private unsubscribeGroups: (() => void) | null = null;
+  private sentHostId: string | undefined;
 
   public subscribe(listener: OutboxListener): () => void {
     this.listeners.add(listener);
@@ -98,43 +99,76 @@ class OutboxBridge {
     }
   }
 
+  public async pushServerConfig(config: { url: string; token: string } | null): Promise<void> {
+    if (!config) {
+      groupPrefsService.setOwnServerHostId(null);
+      if (nativeOutbox.isAvailable) {
+        await nativeOutbox.setServer(null).catch(() => {});
+      }
+      return;
+    }
+
+    let hostId: string | undefined;
+    try {
+      const info = await groupsService.refreshServerHostInfo(5000);
+      if (info?.id) {
+        hostId = info.id;
+      }
+    } catch {
+      // Server may be temporarily unreachable; keep any previously known hostId
+      hostId = groupsService.getOwnServerRef()?.id;
+    }
+
+    groupPrefsService.setOwnServerHostId(hostId ?? null);
+    this.sentHostId = hostId;
+    if (nativeOutbox.isAvailable) {
+      try {
+        await nativeOutbox.setServer({
+          url: config.url,
+          token: config.token,
+          hostId,
+        });
+      } catch (e) {
+        console.warn('Failed to sync server config to native outbox:', e);
+      }
+    }
+    await groupPrefsService.syncNativeGroups();
+  }
+
   public async initialize(): Promise<void> {
     if (!nativeOutbox.isAvailable) return;
     if (this.started) return;
     if (!this.initPromise) {
       this.initPromise = (async () => {
         await this.loadMeta();
+        await groupsService.load();
 
-        // 1. Keep server settings synced
-        const pushServer = async (config: { url: string; token: string } | null) => {
-          try {
-            await nativeOutbox.setServer(config);
-          } catch (e) {
-            console.warn('Failed to sync server config to native outbox:', e);
-          }
-        };
-        await pushServer(apiService.getCurrentServerConfig());
+        // 1. Keep server settings (and hostId from GET /host) synced
+        await this.pushServerConfig(apiService.getCurrentServerConfig());
         this.unsubscribeServerConfig = apiService.subscribeServerConfig(cfg => {
-          pushServer(cfg);
+          this.pushServerConfig(cfg).catch(() => {});
         });
 
-        // 2. Sync preferences & share targets
+        // The server may answer later, or start hosting after an update
+        this.unsubscribeGroups = groupsService.subscribe(() => {
+          const id = groupsService.getOwnServerRef()?.id;
+          if (id && id !== this.sentHostId) {
+            this.sentHostId = id;
+            this.pushServerConfig(apiService.getCurrentServerConfig()).catch(() => {});
+          }
+        });
+
+        // 2. Sync groups, preferences & share targets
         await groupPrefsService.syncNativePreferences();
+        await groupPrefsService.syncNativeGroups();
         await groupPrefsService.publishShareTargets();
 
-        // 3. Listen to native events
+        // 3. Listen to native outbox updates
         this.subscriptions.push(
           nativeOutbox.onOutboxChanged(() => {
             this.syncFromNative().catch(() => {});
           }),
         );
-        this.subscriptions.push(
-          nativeOutbox.onHubSignedOut(origin => {
-            hubsService.handleNativeSignedOut(origin).catch(() => {});
-          }),
-        );
-
-        await hubsService.signOutHubsWithoutKey().catch(() => {});
 
         // 4. Hand over any legacy pending items once (idempotent via fixed deterministic UUID)
         await handOverLegacyQueue({
@@ -183,7 +217,7 @@ class OutboxBridge {
     contentType?: 'instagram' | 'youtube' | 'webpage';
     personal: boolean;
     hadBefore: boolean;
-    hubs: { origin: string; groupIds: string[] }[];
+    groupIds: string[];
   }): Promise<string> {
     await this.loadMeta();
     const id = randomUuidV4();
@@ -204,7 +238,7 @@ class OutboxBridge {
       url: params.url,
       title: params.title || undefined,
       personal: params.personal ? { hadBefore: params.hadBefore } : null,
-      hubs: params.hubs,
+      groupIds: params.groupIds,
     });
     nativeOutbox.sendNow().catch(() => {});
     return id;
@@ -216,10 +250,6 @@ class OutboxBridge {
     await this.syncFromNative();
   }
 
-  /**
-   * Read nativeOutbox.list(), apply every result to localDb / postsCache / collections,
-   * and forget finished entries. Serialized so concurrent events never race.
-   */
   public syncFromNative(): Promise<OutboxUpdateEvent> {
     if (!nativeOutbox.isAvailable) {
       return Promise.resolve({ postsChanged: false, needsServerSync: false, activeShortcodes: [] });
@@ -246,7 +276,7 @@ class OutboxBridge {
 
     const nextActive = new Set<string>();
     const toForget: string[] = [];
-    const hubsToRefresh = new Set<string>();
+    const groupsToRefresh = new Set<string>();
     let postsChanged = false;
     let needsServerSync = false;
     let metaDirty = false;
@@ -338,13 +368,20 @@ class OutboxBridge {
         }
       }
 
-      for (const skipped of effects.skippedGroups) {
-        hubsToRefresh.add(skipped.origin);
+      for (const fg of effects.failedGroupErrors) {
+        if (fg.error === 'removed' || fg.error === 'group_deleted') {
+          groupsToRefresh.add(fg.groupId);
+        }
       }
 
       if (effects.canForget) {
         toForget.push(entry.id);
-      } else if (effects.effectiveShortcode && entry.destinations.some(d => d.kind === 'server' && d.state !== 'cancelled' && d.state !== 'failed')) {
+      } else if (
+        effects.effectiveShortcode &&
+        entry.destinations.some(
+          d => d.kind === 'server' && d.state !== 'cancelled' && d.state !== 'failed',
+        )
+      ) {
         nextActive.add(effects.effectiveShortcode);
       }
     }
@@ -363,8 +400,8 @@ class OutboxBridge {
       await this.saveMeta();
     }
 
-    for (const origin of hubsToRefresh) {
-      hubsService.refreshHubGroups(origin).catch(() => {});
+    if (groupsToRefresh.size > 0) {
+      groupSyncService.syncGroups(Array.from(groupsToRefresh)).catch(() => {});
     }
 
     this.activeShortcodes = nextActive;
@@ -385,6 +422,8 @@ class OutboxBridge {
     this.subscriptions = [];
     this.unsubscribeServerConfig?.();
     this.unsubscribeServerConfig = null;
+    this.unsubscribeGroups?.();
+    this.unsubscribeGroups = null;
     this.started = false;
   }
 }

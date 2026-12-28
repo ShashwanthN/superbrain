@@ -156,7 +156,7 @@ const FailedAnalysisScreen = ({ navigation }: Props) => {
               : undefined,
           personal: true,
           hadBefore: false,
-          hubs: [],
+          groupIds: [],
         })
         .finally(() => {
           setReanalyzingPosts(prev => {
