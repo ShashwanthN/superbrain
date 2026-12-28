@@ -280,9 +280,17 @@ const HomeScreen = () => {
   const initializeAndLoad = async (deferNotificationPrompt: boolean = false) => {
     try {
       await apiService.initialize();
-      const token = await apiService.getApiToken();
-      if (!token) {
+      const [token, baseUrl] = await Promise.all([
+        apiService.getApiToken(),
+        apiService.getBaseUrl(),
+      ]);
+      if (!token || !baseUrl) {
         setIsConfigured(false);
+        // If the user has saved links on this phone without a server, still display them.
+        const localPosts = await localDb.getAllPosts();
+        if (localPosts.length > 0) {
+          setPosts(localPosts);
+        }
         setLoading(false);
         setIsInitialized(true);
         return;
@@ -352,10 +360,15 @@ const HomeScreen = () => {
         }
       }
 
-      // Guard: never show any data if token is not configured
-      const token = await apiService.getApiToken();
-      if (!token) {
+      // Guard: when no server is configured, show locally saved posts (if any) without hitting the network.
+      const [token, baseUrl] = await Promise.all([
+        apiService.getApiToken(),
+        apiService.getBaseUrl(),
+      ]);
+      if (!token || !baseUrl) {
         setIsConfigured(false);
+        const localPosts = await localDb.getAllPosts();
+        setPosts(localPosts);
         setLoading(false);
         return;
       }
@@ -702,7 +715,13 @@ const HomeScreen = () => {
               return;
             }
             if (isAnalyzing || post.processing) {
-              setToast({ visible: true, message: '✨ Post is being analyzed...', type: 'warning' });
+              setToast({
+                visible: true,
+                message: isConfigured
+                  ? '✨ Post is being analyzed...'
+                  : 'Saved on this phone — connect a server in Settings to analyze it.',
+                type: isConfigured ? 'warning' : 'info',
+              });
               return;
             }
             navigation.navigate('PostDetail', { post });
@@ -745,16 +764,18 @@ const HomeScreen = () => {
               ) : null}
             </View>
           </LinearGradient>
-          {isAnalyzing ? (
-            <View style={styles.analyzingOverlay}>
-              <ActivityIndicator size="large" color="#fff" />
-              <Text style={styles.analyzingText}>✨ Analyzing...</Text>
-            </View>
-          ) : post.processing ? (
-            <View style={styles.analyzingOverlay}>
-              <ActivityIndicator size="large" color="#fff" />
-              <Text style={styles.analyzingText}>✨ Analyzing...</Text>
-            </View>
+          {isAnalyzing || post.processing ? (
+            isConfigured ? (
+              <View style={styles.analyzingOverlay}>
+                <ActivityIndicator size="large" color="#fff" />
+                <Text style={styles.analyzingText}>✨ Analyzing...</Text>
+              </View>
+            ) : (
+              <View style={styles.analyzingOverlay}>
+                <Ionicons name="phone-portrait-outline" size={26} color="#fff" />
+                <Text style={styles.analyzingText}>Saved on this phone</Text>
+              </View>
+            )
           ) : null}
           {selectionMode ? (
             <View style={styles.selectionOverlay}>
@@ -779,7 +800,13 @@ const HomeScreen = () => {
             return;
           }
           if (isAnalyzing || post.processing) {
-            setToast({ visible: true, message: '✨ Post is being analyzed...', type: 'warning' });
+            setToast({
+              visible: true,
+              message: isConfigured
+                ? '✨ Post is being analyzed...'
+                : 'Saved on this phone — connect a server in Settings to analyze it.',
+              type: isConfigured ? 'warning' : 'info',
+            });
             return;
           }
           navigation.navigate('PostDetail', { post });
@@ -813,16 +840,18 @@ const HomeScreen = () => {
             <Text style={[styles.compactUsername, { marginLeft: 4 }]} numberOfLines={1}>{post.username || 'unknown'}</Text>
           </View>
         </LinearGradient>
-        {isAnalyzing ? (
-          <View style={styles.analyzingOverlay}>
-            <ActivityIndicator size="large" color="#fff" />
-            <Text style={styles.analyzingText}>✨ Analyzing...</Text>
-          </View>
-        ) : post.processing ? (
-          <View style={styles.analyzingOverlay}>
-            <ActivityIndicator size="large" color="#fff" />
-            <Text style={styles.analyzingText}>✨ Analyzing...</Text>
-          </View>
+        {isAnalyzing || post.processing ? (
+          isConfigured ? (
+            <View style={styles.analyzingOverlay}>
+              <ActivityIndicator size="large" color="#fff" />
+              <Text style={styles.analyzingText}>✨ Analyzing...</Text>
+            </View>
+          ) : (
+            <View style={styles.analyzingOverlay}>
+              <Ionicons name="phone-portrait-outline" size={26} color="#fff" />
+              <Text style={styles.analyzingText}>Saved on this phone</Text>
+            </View>
+          )
         ) : null}
         {selectionMode ? (
           <View style={styles.selectionOverlay}>
@@ -871,7 +900,7 @@ const HomeScreen = () => {
         {item.right ? renderPost(item.right, item.rightIndex) : <View style={{ flex: 1 }} />}
       </View>
     );
-  }, [selectionMode, selectedPosts, posts]);
+  }, [selectionMode, selectedPosts, posts, isConfigured]);
 
   const getItemKey = useCallback((item: GridItem) => {
     return item.type === 'landscape' ? item.post.shortcode : `pair-${item.left.shortcode}`;
@@ -995,7 +1024,7 @@ const HomeScreen = () => {
           <ActivityIndicator size="large" color={colors.primary} />
           <Text style={styles.loadingText}>Loading posts...</Text>
         </View>
-      ) : !isConfigured ? (
+      ) : !isConfigured && posts.length === 0 ? (
         <View style={styles.emptyContainer}>
           <View style={styles.setupIconContainer}>
             <Ionicons name="key-outline" size={48} color={colors.primary} />

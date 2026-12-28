@@ -13,6 +13,14 @@
 
 import * as SQLite from 'expo-sqlite';
 import { Post } from '../types';
+import {
+  Group,
+  GroupMember,
+  GroupRequest,
+  HubGroupRecord,
+  HubRequestRecord,
+  Person,
+} from './hubTypes';
 
 const DB_NAME = 'superbrain_local.db';
 
@@ -55,6 +63,43 @@ async function createTables(db: SQLite.SQLiteDatabase): Promise<void> {
     CREATE INDEX IF NOT EXISTS idx_posts_analyzed_at ON posts(analyzed_at DESC);
     CREATE INDEX IF NOT EXISTS idx_posts_category    ON posts(category);
     CREATE INDEX IF NOT EXISTS idx_posts_updated_at  ON posts(updated_at);
+
+    CREATE TABLE IF NOT EXISTS hub_groups (
+      hub_origin   TEXT NOT NULL,
+      group_id     TEXT NOT NULL,
+      name         TEXT NOT NULL,
+      photo_url    TEXT,
+      role         TEXT NOT NULL,
+      member_count INTEGER NOT NULL DEFAULT 0,
+      owner_json   TEXT NOT NULL,
+      created_at   TEXT NOT NULL,
+      updated_at   TEXT NOT NULL,
+      PRIMARY KEY (hub_origin, group_id)
+    );
+
+    CREATE TABLE IF NOT EXISTS hub_group_members (
+      hub_origin   TEXT NOT NULL,
+      group_id     TEXT NOT NULL,
+      user_id      TEXT NOT NULL,
+      handle       TEXT,
+      name         TEXT NOT NULL,
+      photo_url    TEXT,
+      role         TEXT NOT NULL,
+      joined_at    TEXT NOT NULL,
+      PRIMARY KEY (hub_origin, group_id, user_id)
+    );
+
+    CREATE TABLE IF NOT EXISTS hub_requests (
+      hub_origin   TEXT NOT NULL,
+      request_id   TEXT NOT NULL,
+      direction    TEXT NOT NULL,
+      data_json    TEXT NOT NULL,
+      expires_at   TEXT NOT NULL,
+      PRIMARY KEY (hub_origin, request_id)
+    );
+
+    CREATE INDEX IF NOT EXISTS idx_hub_groups_origin ON hub_groups(hub_origin);
+    CREATE INDEX IF NOT EXISTS idx_hub_requests_dir  ON hub_requests(direction);
   `);
 }
 
@@ -247,9 +292,268 @@ async function setSyncMeta(key: string, value: string): Promise<void> {
   );
 }
 
+// ─── Hub groups, members, and requests ─────────────────────────────
+
+function rowToHubGroup(row: any): HubGroupRecord {
+  let owner: Person = { id: '', handle: null, name: 'Unknown', photo_url: null };
+  try {
+    if (row.owner_json) owner = JSON.parse(row.owner_json);
+  } catch {
+    // keep fallback
+  }
+  return {
+    hub_origin: row.hub_origin,
+    id: row.group_id,
+    name: row.name,
+    photo_url: row.photo_url ?? null,
+    role: row.role === 'owner' ? 'owner' : 'member',
+    member_count: Number(row.member_count ?? 0),
+    owner,
+    created_at: row.created_at ?? '',
+  };
+}
+
+/** Upsert a list of groups for one hub without deleting others. */
+async function upsertHubGroups(hubOrigin: string, groups: Group[]): Promise<void> {
+  if (groups.length === 0) return;
+  const db = await getDb();
+  const now = new Date().toISOString();
+  await db.withTransactionAsync(async () => {
+    for (const g of groups) {
+      await db.runAsync(
+        `INSERT OR REPLACE INTO hub_groups
+          (hub_origin, group_id, name, photo_url, role, member_count, owner_json, created_at, updated_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+        [
+          hubOrigin,
+          g.id,
+          g.name,
+          g.photo_url ?? null,
+          g.role,
+          g.member_count,
+          JSON.stringify(g.owner),
+          g.created_at,
+          now,
+        ],
+      );
+    }
+  });
+}
+
+/** Replace the full group list for one hub (drops groups you are no longer in). */
+async function replaceHubGroups(hubOrigin: string, groups: Group[]): Promise<void> {
+  const db = await getDb();
+  const now = new Date().toISOString();
+  await db.withTransactionAsync(async () => {
+    if (groups.length === 0) {
+      await db.runAsync('DELETE FROM hub_groups WHERE hub_origin = ?', [hubOrigin]);
+      await db.runAsync('DELETE FROM hub_group_members WHERE hub_origin = ?', [hubOrigin]);
+      return;
+    }
+    const ids = new Set(groups.map(g => g.id));
+    const existing = await db.getAllAsync<{ group_id: string }>(
+      'SELECT group_id FROM hub_groups WHERE hub_origin = ?',
+      [hubOrigin],
+    );
+    for (const row of existing) {
+      if (!ids.has(row.group_id)) {
+        await db.runAsync(
+          'DELETE FROM hub_groups WHERE hub_origin = ? AND group_id = ?',
+          [hubOrigin, row.group_id],
+        );
+        await db.runAsync(
+          'DELETE FROM hub_group_members WHERE hub_origin = ? AND group_id = ?',
+          [hubOrigin, row.group_id],
+        );
+      }
+    }
+    for (const g of groups) {
+      await db.runAsync(
+        `INSERT OR REPLACE INTO hub_groups
+          (hub_origin, group_id, name, photo_url, role, member_count, owner_json, created_at, updated_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+        [
+          hubOrigin,
+          g.id,
+          g.name,
+          g.photo_url ?? null,
+          g.role,
+          g.member_count,
+          JSON.stringify(g.owner),
+          g.created_at,
+          now,
+        ],
+      );
+    }
+  });
+}
+
+async function getHubGroups(hubOrigin?: string): Promise<HubGroupRecord[]> {
+  const db = await getDb();
+  const rows = hubOrigin
+    ? await db.getAllAsync<any>(
+        'SELECT * FROM hub_groups WHERE hub_origin = ? ORDER BY LOWER(name) ASC',
+        [hubOrigin],
+      )
+    : await db.getAllAsync<any>(
+        'SELECT * FROM hub_groups ORDER BY LOWER(name) ASC',
+      );
+  return rows.map(rowToHubGroup);
+}
+
+async function getHubGroup(hubOrigin: string, groupId: string): Promise<HubGroupRecord | null> {
+  const db = await getDb();
+  const row = await db.getFirstAsync<any>(
+    'SELECT * FROM hub_groups WHERE hub_origin = ? AND group_id = ?',
+    [hubOrigin, groupId],
+  );
+  return row ? rowToHubGroup(row) : null;
+}
+
+async function deleteHubGroup(hubOrigin: string, groupId: string): Promise<void> {
+  const db = await getDb();
+  await db.withTransactionAsync(async () => {
+    await db.runAsync(
+      'DELETE FROM hub_groups WHERE hub_origin = ? AND group_id = ?',
+      [hubOrigin, groupId],
+    );
+    await db.runAsync(
+      'DELETE FROM hub_group_members WHERE hub_origin = ? AND group_id = ?',
+      [hubOrigin, groupId],
+    );
+  });
+}
+
+async function replaceHubGroupMembers(
+  hubOrigin: string,
+  groupId: string,
+  members: GroupMember[],
+): Promise<void> {
+  const db = await getDb();
+  await db.withTransactionAsync(async () => {
+    await db.runAsync(
+      'DELETE FROM hub_group_members WHERE hub_origin = ? AND group_id = ?',
+      [hubOrigin, groupId],
+    );
+    for (const m of members) {
+      await db.runAsync(
+        `INSERT OR REPLACE INTO hub_group_members
+          (hub_origin, group_id, user_id, handle, name, photo_url, role, joined_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
+        [
+          hubOrigin,
+          groupId,
+          m.person.id,
+          m.person.handle ?? null,
+          m.person.name,
+          m.person.photo_url ?? null,
+          m.role,
+          m.joined_at,
+        ],
+      );
+    }
+  });
+}
+
+async function getHubGroupMembers(hubOrigin: string, groupId: string): Promise<GroupMember[]> {
+  const db = await getDb();
+  const rows = await db.getAllAsync<any>(
+    `SELECT * FROM hub_group_members
+     WHERE hub_origin = ? AND group_id = ?
+     ORDER BY CASE WHEN role = 'owner' THEN 0 ELSE 1 END, LOWER(name) ASC`,
+    [hubOrigin, groupId],
+  );
+  return rows.map(row => ({
+    person: {
+      id: row.user_id,
+      handle: row.handle ?? null,
+      name: row.name,
+      photo_url: row.photo_url ?? null,
+    },
+    role: row.role === 'owner' ? 'owner' : 'member',
+    joined_at: row.joined_at,
+  }));
+}
+
+async function replaceHubRequests(
+  hubOrigin: string,
+  incoming: GroupRequest[],
+  sent: GroupRequest[],
+): Promise<void> {
+  const db = await getDb();
+  await db.withTransactionAsync(async () => {
+    await db.runAsync('DELETE FROM hub_requests WHERE hub_origin = ?', [hubOrigin]);
+    for (const r of incoming) {
+      await db.runAsync(
+        `INSERT OR REPLACE INTO hub_requests
+          (hub_origin, request_id, direction, data_json, expires_at)
+         VALUES (?, ?, 'incoming', ?, ?)`,
+        [hubOrigin, r.id, JSON.stringify(r), r.expires_at],
+      );
+    }
+    for (const r of sent) {
+      await db.runAsync(
+        `INSERT OR REPLACE INTO hub_requests
+          (hub_origin, request_id, direction, data_json, expires_at)
+         VALUES (?, ?, 'sent', ?, ?)`,
+        [hubOrigin, r.id, JSON.stringify(r), r.expires_at],
+      );
+    }
+  });
+}
+
+async function getHubRequests(hubOrigin?: string): Promise<HubRequestRecord[]> {
+  const db = await getDb();
+  const rows = hubOrigin
+    ? await db.getAllAsync<any>(
+        'SELECT * FROM hub_requests WHERE hub_origin = ? ORDER BY expires_at ASC',
+        [hubOrigin],
+      )
+    : await db.getAllAsync<any>(
+        'SELECT * FROM hub_requests ORDER BY expires_at ASC',
+      );
+  const out: HubRequestRecord[] = [];
+  for (const row of rows) {
+    try {
+      const data = JSON.parse(row.data_json) as GroupRequest;
+      out.push({
+        ...data,
+        hub_origin: row.hub_origin,
+        direction: row.direction === 'sent' ? 'sent' : 'incoming',
+      });
+    } catch {
+      // skip corrupt row
+    }
+  }
+  return out;
+}
+
+async function getIncomingRequestCount(hubOrigin?: string): Promise<number> {
+  const db = await getDb();
+  const row = hubOrigin
+    ? await db.getFirstAsync<{ cnt: number }>(
+        "SELECT COUNT(*) as cnt FROM hub_requests WHERE hub_origin = ? AND direction = 'incoming'",
+        [hubOrigin],
+      )
+    : await db.getFirstAsync<{ cnt: number }>(
+        "SELECT COUNT(*) as cnt FROM hub_requests WHERE direction = 'incoming'",
+      );
+  return row?.cnt ?? 0;
+}
+
+/** Clear all locally cached rows belonging to one hub (used on sign-out). */
+async function clearHubData(hubOrigin: string): Promise<void> {
+  const db = await getDb();
+  await db.withTransactionAsync(async () => {
+    await db.runAsync('DELETE FROM hub_groups WHERE hub_origin = ?', [hubOrigin]);
+    await db.runAsync('DELETE FROM hub_group_members WHERE hub_origin = ?', [hubOrigin]);
+    await db.runAsync('DELETE FROM hub_requests WHERE hub_origin = ?', [hubOrigin]);
+  });
+}
+
 // ─── Utilities ─────────────────────────────────────────────────────
 
-/** Drop all data — used for hard reset. */
+/** Drop all personal server data — used for hard reset. Hub data is kept. */
 async function clearAll(): Promise<void> {
   const db = await getDb();
   await db.execAsync('DELETE FROM posts; DELETE FROM sync_meta;');
@@ -277,6 +581,17 @@ const localDb = {
   setLastSyncTime,
   getSyncMeta,
   setSyncMeta,
+  upsertHubGroups,
+  replaceHubGroups,
+  getHubGroups,
+  getHubGroup,
+  deleteHubGroup,
+  replaceHubGroupMembers,
+  getHubGroupMembers,
+  replaceHubRequests,
+  getHubRequests,
+  getIncomingRequestCount,
+  clearHubData,
   clearAll,
   isEmpty,
 };

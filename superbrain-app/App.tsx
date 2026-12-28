@@ -21,9 +21,17 @@ import AIProviderScreen from './src/screens/AIProviderScreen';
 import InstagramScreen from './src/screens/InstagramScreen';
 import DataImportExportScreen from './src/screens/DataImportExportScreen';
 import QRScannerScreen from './src/screens/QRScannerScreen';
+import AddHubScreen from './src/screens/AddHubScreen';
+import HubProfileScreen from './src/screens/HubProfileScreen';
+import GroupDetailScreen from './src/screens/GroupDetailScreen';
+import AddPeopleScreen from './src/screens/AddPeopleScreen';
+import GroupRequestsScreen from './src/screens/GroupRequestsScreen';
+import InviteJoinScreen from './src/screens/InviteJoinScreen';
 
 // API Service
 import apiService from './src/services/api';
+import { parseDeepLink, ParsedDeepLink } from './src/services/hubAddress';
+import hubsService from './src/services/hubs';
 import * as Notifications from 'expo-notifications';
 import { scheduleWatchLaterNotification, handleMarkAsWatched } from './src/services/notificationService';
 import { Post, Collection } from './src/types';
@@ -36,11 +44,18 @@ export type RootStackParamList = {
   PostDetail: { post: Post };
   CollectionDetail: { collection: Collection };
   ShareHandler: { url?: string };
-  FailedAnalysis: undefined;        RetryQueue: undefined;
+  FailedAnalysis: undefined;
+  RetryQueue: undefined;
   AIProvider: undefined;
   Instagram: undefined;
   DataImportExport: undefined;
   QRScanner: undefined;
+  AddHub: { prefillOrigin?: string; inviteCode?: string; returnToInvite?: boolean } | undefined;
+  HubProfile: { hubOrigin: string };
+  GroupDetail: { hubOrigin: string; groupId: string };
+  AddPeople: { hubOrigin: string; groupId: string; groupName: string };
+  GroupRequests: undefined;
+  InviteJoin: { hubOrigin?: string; code?: string; rawLink?: string } | undefined;
 };
 
 const Stack = createNativeStackNavigator<RootStackParamList>();
@@ -49,7 +64,24 @@ const navigationRef = React.createRef<any>();
 export default function App() {
   const [isReady, setIsReady] = useState(false);
   const [initialRoute, setInitialRoute] = useState<'Splash' | 'Home'>('Splash');
-  const [shareUrl, setShareUrl] = useState<string | undefined>(undefined);
+  const pendingDeepLinkRef = React.useRef<ParsedDeepLink | null>(null);
+
+  const dispatchDeepLink = (parsed: ParsedDeepLink) => {
+    if (!navigationRef.current) {
+      pendingDeepLinkRef.current = parsed;
+      return;
+    }
+    if (parsed.type === 'share') {
+      navigationRef.current.navigate('ShareHandler', { url: parsed.url ?? undefined });
+    } else if (parsed.type === 'invite') {
+      navigationRef.current.navigate('InviteJoin', {
+        hubOrigin: parsed.hubOrigin,
+        code: parsed.code,
+      });
+    } else if (parsed.type === 'invite_invalid') {
+      Alert.alert('Invalid invite link', parsed.reason);
+    }
+  };
 
   useEffect(() => {
     initializeApp();
@@ -87,17 +119,13 @@ export default function App() {
       }
     });
     
-    // CRITICAL: Also listen for URL events (handles share intents)
+    // Listen for URL events (handles share intents and group invites with exact matching)
     const subscription = Linking.addEventListener('url', ({ url }) => {
       console.log('App.tsx - URL EVENT RECEIVED:', url);
-      if (url && url.includes('share')) {
-        const parsed = Linking.parse(url);
-        const sharedUrl = parsed.queryParams?.url as string;
-        console.log('App.tsx - Navigating to ShareHandler with URL:', sharedUrl);
-        // Navigate to ShareHandler (app is already running)
-        if (navigationRef.current) {
-          navigationRef.current.navigate('ShareHandler', { url: sharedUrl });
-        }
+      if (!url) return;
+      const parsed = parseDeepLink(url);
+      if (parsed.type !== 'other') {
+        dispatchDeepLink(parsed);
       }
     });
     
@@ -109,29 +137,27 @@ export default function App() {
 
   const initializeApp = async () => {
     try {
-      // Check for share intent FIRST
+      // Check for share intent or group invite FIRST (exact matching)
       const url = await Linking.getInitialURL();
       console.log('App.tsx - Initial URL:', url);
       
       if (url) {
         console.log('App.tsx - URL DETECTED:', url);
-        if (url.includes('share')) {
-          console.log('App.tsx - Share intent detected! Skipping splash, going to Home');
-          const parsed = Linking.parse(url);
-          const sharedUrl = parsed.queryParams?.url as string;
-          console.log('App.tsx - Extracted shared URL:', sharedUrl);
-          
-          setInitialRoute('Home');  // Skip splash, go straight to Home
-          setShareUrl(sharedUrl);
-        } else {
-          console.log('App.tsx - URL does not contain share:', url);
+        const parsed = parseDeepLink(url);
+        if (parsed.type === 'share' || parsed.type === 'invite' || parsed.type === 'invite_invalid') {
+          console.log('App.tsx - Deep link detected:', parsed.type);
+          setInitialRoute('Home');
+          pendingDeepLinkRef.current = parsed;
         }
       } else {
         console.log('App.tsx - NO URL DETECTED (getInitialURL returned null)');
       }
       
-      // Initialize API service
-      await apiService.initialize();
+      // Initialize API service and hub registry in parallel
+      await Promise.all([
+        apiService.initialize(),
+        hubsService.loadHubs(),
+      ]);
 
       // Handle notification tap when app was fully killed
       // addNotificationResponseReceivedListener doesn't fire in killed state,
@@ -174,14 +200,6 @@ export default function App() {
       console.error('App initialization error:', error);
     } finally {
       setIsReady(true);
-      
-      // If we have a share URL, navigate to ShareHandler after Home loads
-      if (shareUrl && navigationRef.current) {
-        setTimeout(() => {
-          console.log('App.tsx - Auto-navigating to ShareHandler with URL:', shareUrl);
-          navigationRef.current?.navigate('ShareHandler', { url: shareUrl });
-        }, 300); // Give Home screen time to load
-      }
     }
   };
 
@@ -193,6 +211,13 @@ export default function App() {
     <GestureHandlerRootView style={{ flex: 1 }}>
       <NavigationContainer
         ref={navigationRef}
+        onReady={() => {
+          const pending = pendingDeepLinkRef.current;
+          if (pending) {
+            pendingDeepLinkRef.current = null;
+            setTimeout(() => dispatchDeepLink(pending), 150);
+          }
+        }}
         linking={{
           prefixes: [
             'superbrain://',
@@ -274,6 +299,36 @@ export default function App() {
           <Stack.Screen
             name="QRScanner"
             component={QRScannerScreen}
+            options={{ animation: 'slide_from_bottom' }}
+          />
+          <Stack.Screen
+            name="AddHub"
+            component={AddHubScreen}
+            options={{ animation: 'slide_from_right' }}
+          />
+          <Stack.Screen
+            name="HubProfile"
+            component={HubProfileScreen}
+            options={{ animation: 'slide_from_right' }}
+          />
+          <Stack.Screen
+            name="GroupDetail"
+            component={GroupDetailScreen}
+            options={{ animation: 'slide_from_right' }}
+          />
+          <Stack.Screen
+            name="AddPeople"
+            component={AddPeopleScreen}
+            options={{ animation: 'slide_from_right' }}
+          />
+          <Stack.Screen
+            name="GroupRequests"
+            component={GroupRequestsScreen}
+            options={{ animation: 'slide_from_right' }}
+          />
+          <Stack.Screen
+            name="InviteJoin"
+            component={InviteJoinScreen}
             options={{ animation: 'slide_from_bottom' }}
           />
         </Stack.Navigator>

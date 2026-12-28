@@ -17,6 +17,8 @@ import { NativeStackNavigationProp } from '@react-navigation/native-stack';
 import apiService from '../services/api';
 import localDb from '../services/localDb';
 import postsCache from '../services/postsCache';
+import hubsService from '../services/hubs';
+import { SavedHub } from '../services/hubTypes';
 import CustomToast from '../components/CustomToast';
 import { RootStackParamList } from '../../App';
 import { QueueStatus } from '../types';
@@ -76,6 +78,8 @@ const SettingsScreen = () => {
   const [saving, setSaving] = useState(false);
   const [connectionStatus, setConnectionStatus] = useState<'connected' | 'disconnected'>('disconnected');
   const [queueStatus, setQueueStatus] = useState<QueueStatus | null>(null);
+  const [hubs, setHubs] = useState<SavedHub[]>([]);
+  const [incomingRequestCount, setIncomingRequestCount] = useState(0);
   const [flushingRetry, setFlushingRetry] = useState(false);
   const [resettingDb, setResettingDb] = useState(false);
   const [toast, setToast] = useState({ visible: false, message: '', type: 'info' as 'success' | 'error' | 'warning' | 'info' });
@@ -91,7 +95,37 @@ const SettingsScreen = () => {
 
   useEffect(() => {
     loadSettings();
-  }, []);
+    loadHubsSummary();
+    const unsubHubs = hubsService.subscribe(event => {
+      setHubs(event.hubs);
+      if (event.signedOutHub?.reason === 'unauthorized') {
+        setToast({
+          visible: true,
+          message: `Signed out of ${event.signedOutHub.name} — please sign in again.`,
+          type: 'warning',
+        });
+      }
+      hubsService.getCachedRequests().then(r => setIncomingRequestCount(r.incomingCount)).catch(() => {});
+    });
+    const unsubFocus = navigation.addListener('focus', () => {
+      loadHubsSummary();
+    });
+    return () => {
+      unsubHubs();
+      unsubFocus();
+    };
+  }, [navigation]);
+
+  const loadHubsSummary = async () => {
+    try {
+      const list = await hubsService.loadHubs();
+      setHubs(list);
+      const cached = await hubsService.getCachedRequests();
+      setIncomingRequestCount(cached.incomingCount);
+    } catch {
+      // non-fatal
+    }
+  };
 
   // Handle QR scan data when returning from QRScanner
   useEffect(() => {
@@ -448,6 +482,58 @@ const SettingsScreen = () => {
               <Text style={styles.saveButtonText}>Connect</Text>
             )}
           </TouchableOpacity>
+        </View>
+
+        {/* Groups & Hubs */}
+        <View style={styles.section}>
+          <Text style={styles.sectionTitle}>Groups & Hubs</Text>
+
+          {hubs.map(hub => (
+            <SettingsItem
+              key={hub.origin}
+              icon="globe-outline"
+              iconColor="#6366f1"
+              title={hub.name}
+              subtitle={hub.me.handle ? `@${hub.me.handle} · ${hub.origin}` : `${hub.me.email} · ${hub.origin}`}
+              onPress={() => navigation.navigate('HubProfile', { hubOrigin: hub.origin })}
+            />
+          ))}
+
+          <SettingsItem
+            icon="add-circle-outline"
+            iconColor="#8b5cf6"
+            title={hubs.length === 0 ? 'Add a hub' : 'Add another hub'}
+            subtitle={
+              hubs.length === 0
+                ? 'Optional: sign in to a hub to share saves with groups'
+                : 'Use groups across more than one hub'
+            }
+            onPress={() => navigation.navigate('AddHub')}
+          />
+
+          {hubs.length > 0 && (
+            <SettingsItem
+              icon="mail-unread-outline"
+              iconColor="#f59e0b"
+              title="Group requests"
+              subtitle={
+                incomingRequestCount > 0
+                  ? `${incomingRequestCount} incoming ${incomingRequestCount === 1 ? 'request' : 'requests'}`
+                  : 'View incoming and sent requests'
+              }
+              onPress={() => navigation.navigate('GroupRequests')}
+              showBadge={incomingRequestCount > 0}
+              badgeText={`${incomingRequestCount}`}
+            />
+          )}
+
+          <SettingsItem
+            icon="link-outline"
+            iconColor="#10b981"
+            title="Open invite link"
+            subtitle="Paste a link or scan a QR code to join a group"
+            onPress={() => navigation.navigate('InviteJoin')}
+          />
         </View>
 
         {/* Settings Menu */}

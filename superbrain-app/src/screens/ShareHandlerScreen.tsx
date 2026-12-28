@@ -262,7 +262,11 @@ const ShareHandlerScreen = ({ route, navigation }: Props) => {
     try {
       setIsSaving(true);
       await saveShare(collectionId);
-      showToast('✨ Saved — analyzing in background...', 'info');
+      const hasServer = Boolean((await apiService.getApiToken()) && (await apiService.getBaseUrl()));
+      showToast(
+        hasServer ? '✨ Saved — analyzing in background...' : 'Saved on this phone',
+        'info',
+      );
 
       // Return to previous app
       setTimeout(() => {

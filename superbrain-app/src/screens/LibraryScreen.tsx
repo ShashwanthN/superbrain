@@ -26,6 +26,11 @@ import { Collection, FailedPost } from '../types';
 import { ICON_OPTIONS } from '../constants/icons';
 import { collectionsService } from '../services/collections';
 import postsCache from '../services/postsCache';
+import hubsService from '../services/hubs';
+import localDb from '../services/localDb';
+import { HubGroupRecord, SavedHub } from '../services/hubTypes';
+import { formatHubError } from '../services/hubFormat';
+import HubAvatar from '../components/HubAvatar';
 import { rescheduleWatchLaterNotification } from '../services/notificationService';
 import CustomToast from '../components/CustomToast';
 import BottomNav from '../components/BottomNav';
@@ -73,16 +78,125 @@ const LibraryScreen = () => {
   const [showLibraryTips, setShowLibraryTips] = useState(false);
   const [failedPosts, setFailedPosts] = useState<FailedPost[]>([]);
 
+  // Groups state
+  const [hubs, setHubs] = useState<SavedHub[]>([]);
+  const [groups, setGroups] = useState<HubGroupRecord[]>([]);
+  const [incomingRequestCount, setIncomingRequestCount] = useState(0);
+  const [groupsError, setGroupsError] = useState<string | null>(null);
+  const [showCreateGroupModal, setShowCreateGroupModal] = useState(false);
+  const [newGroupName, setNewGroupName] = useState('');
+  const [newGroupHubOrigin, setNewGroupHubOrigin] = useState<string>('');
+  const [creatingGroup, setCreatingGroup] = useState(false);
+  const [createGroupError, setCreateGroupError] = useState<string | null>(null);
+
   useEffect(() => {
     loadCollections();
+    loadGroupsSection();
     checkLibraryTips();
-    
+
+    const unsubHubs = hubsService.subscribe(event => {
+      setHubs(event.hubs);
+      if (event.signedOutHub?.reason === 'unauthorized') {
+        setToast({
+          visible: true,
+          message: `Signed out of ${event.signedOutHub.name} — please sign in again.`,
+          type: 'warning',
+        });
+      }
+      hubsService.getCachedGroups().then(setGroups).catch(() => {});
+      hubsService.getCachedRequests().then(r => setIncomingRequestCount(r.incomingCount)).catch(() => {});
+    });
+
     const unsubscribe = navigation.addListener('focus', () => {
       loadCollections();
+      loadGroupsSection();
+      const notice = hubsService.consumePendingSignOutNotice();
+      if (notice) {
+        setToast({
+          visible: true,
+          message: `Signed out of ${notice.name} — please sign in again.`,
+          type: 'warning',
+        });
+      }
     });
-    
-    return unsubscribe;
+
+    return () => {
+      unsubHubs();
+      unsubscribe();
+    };
   }, [navigation]);
+
+  const loadGroupsSection = async () => {
+    try {
+      setGroupsError(null);
+      const loadedHubs = await hubsService.loadHubs();
+      setHubs(loadedHubs);
+      if (loadedHubs.length > 0 && !loadedHubs.some(h => h.origin === newGroupHubOrigin)) {
+        setNewGroupHubOrigin(loadedHubs[0].origin);
+      }
+
+      // Show cached groups & request badge immediately (works offline)
+      const [cachedGroups, cachedReqs] = await Promise.all([
+        hubsService.getCachedGroups(),
+        hubsService.getCachedRequests(),
+      ]);
+      setGroups(cachedGroups);
+      setIncomingRequestCount(cachedReqs.incomingCount);
+
+      if (loadedHubs.length === 0) return;
+
+      const [freshGroups, freshReqs] = await Promise.all([
+        hubsService.refreshAllGroups(),
+        hubsService.refreshAllRequests(),
+      ]);
+      setGroups(freshGroups.groups);
+      setIncomingRequestCount(freshReqs.incomingCount);
+      if (freshGroups.errors.length > 0) {
+        setGroupsError('Some groups could not be refreshed.');
+      }
+    } catch {
+      setGroupsError('Could not refresh groups.');
+    }
+  };
+
+  const handleOpenCreateGroup = () => {
+    if (hubs.length === 0) {
+      navigation.navigate('AddHub');
+      return;
+    }
+    setNewGroupName('');
+    setCreateGroupError(null);
+    setNewGroupHubOrigin(prev => (hubs.some(h => h.origin === prev) ? prev : hubs[0].origin));
+    setShowCreateGroupModal(true);
+  };
+
+  const handleCreateGroup = async () => {
+    if (creatingGroup) return;
+    const trimmed = newGroupName.trim();
+    if (trimmed.length < 1 || trimmed.length > 50) {
+      setCreateGroupError('Group name must be 1 to 50 characters.');
+      return;
+    }
+    const targetOrigin = newGroupHubOrigin || hubs[0]?.origin;
+    if (!targetOrigin) return;
+
+    setCreatingGroup(true);
+    setCreateGroupError(null);
+    try {
+      const group = await hubsService.getClient(targetOrigin).createGroup(trimmed);
+      await localDb.upsertHubGroups(targetOrigin, [group]);
+      const updated = await hubsService.getCachedGroups();
+      setGroups(updated);
+      setShowCreateGroupModal(false);
+      setNewGroupName('');
+      Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success);
+      navigation.navigate('GroupDetail', { hubOrigin: targetOrigin, groupId: group.id });
+    } catch (err) {
+      setCreateGroupError(formatHubError(err, 'Could not create group.'));
+    } finally {
+      setCreatingGroup(false);
+    }
+  };
 
   const checkLibraryTips = async () => {
     const seen = await AsyncStorage.getItem('@superbrain_library_tips_seen');
@@ -250,6 +364,13 @@ const LibraryScreen = () => {
     searchQuery === '' || col.name.toLowerCase().includes(searchQuery.toLowerCase())
   );
 
+  const filteredGroups = groups.filter(g =>
+    searchQuery === '' || g.name.toLowerCase().includes(searchQuery.toLowerCase())
+  );
+
+  const hubNameByOrigin = new Map(hubs.map(h => [h.origin, h.name]));
+  const showHubNames = hubs.length > 1;
+
   const deletableSelectedCount = Array.from(selectedCollections).filter(
     (collectionId) => collectionId !== 'default_watch_later'
   ).length;
@@ -319,6 +440,139 @@ const LibraryScreen = () => {
           style={styles.collectionsContainer}
           contentContainerStyle={styles.collectionsContent}
         >
+          {/* Groups Section */}
+          <View style={styles.groupsSection}>
+            <View style={styles.sectionHeaderRow}>
+              <Text style={styles.sectionHeading}>Groups</Text>
+              <View style={styles.sectionActions}>
+                {hubs.length > 0 && (
+                  <TouchableOpacity
+                    style={styles.groupHeaderChip}
+                    onPress={() => navigation.navigate('GroupRequests')}
+                    accessibilityRole="button"
+                    accessibilityLabel={`Group requests${incomingRequestCount > 0 ? `, ${incomingRequestCount} incoming` : ''}`}
+                  >
+                    <Ionicons name="mail-outline" size={14} color={colors.textSecondary} />
+                    <Text style={styles.groupHeaderChipText}>Requests</Text>
+                    {incomingRequestCount > 0 && (
+                      <View style={styles.requestBadge}>
+                        <Text style={styles.requestBadgeText}>{incomingRequestCount}</Text>
+                      </View>
+                    )}
+                  </TouchableOpacity>
+                )}
+                <TouchableOpacity
+                  style={styles.groupHeaderChipPrimary}
+                  onPress={handleOpenCreateGroup}
+                  accessibilityRole="button"
+                  accessibilityLabel={hubs.length > 0 ? 'Create group' : 'Add a hub'}
+                >
+                  <Ionicons name="add" size={15} color="#fff" />
+                  <Text style={styles.groupHeaderChipPrimaryText}>
+                    {hubs.length > 0 ? 'New' : 'Add hub'}
+                  </Text>
+                </TouchableOpacity>
+              </View>
+            </View>
+
+            {groupsError && (
+              <Text style={styles.groupsErrorText}>{groupsError}</Text>
+            )}
+
+            {hubs.length === 0 ? (
+              <View style={styles.groupsEmptyCard}>
+                <Text style={styles.groupsEmptyTitle}>Share saves with friends</Text>
+                <Text style={styles.groupsEmptyText}>
+                  Groups let you share links and summaries with people on any hub — sign in to a hub or open an invite to get started.
+                </Text>
+                <View style={styles.groupsEmptyButtons}>
+                  <TouchableOpacity
+                    style={styles.groupsPrimaryBtn}
+                    onPress={() => navigation.navigate('AddHub')}
+                    accessibilityRole="button"
+                  >
+                    <Text style={styles.groupsPrimaryBtnText}>Add a hub</Text>
+                  </TouchableOpacity>
+                  <TouchableOpacity
+                    style={styles.groupsSecondaryBtn}
+                    onPress={() => navigation.navigate('InviteJoin')}
+                    accessibilityRole="button"
+                  >
+                    <Text style={styles.groupsSecondaryBtnText}>Join with link</Text>
+                  </TouchableOpacity>
+                </View>
+              </View>
+            ) : filteredGroups.length === 0 ? (
+              <View style={styles.groupsEmptyCard}>
+                <Text style={styles.groupsEmptyTitle}>
+                  {searchQuery ? 'No matching groups' : 'No groups yet'}
+                </Text>
+                <Text style={styles.groupsEmptyText}>
+                  {searchQuery
+                    ? 'Try a different search term.'
+                    : 'Groups let you share links with friends, whether or not they run a SuperBrain server.'}
+                </Text>
+                {!searchQuery && (
+                  <View style={styles.groupsEmptyButtons}>
+                    <TouchableOpacity
+                      style={styles.groupsPrimaryBtn}
+                      onPress={handleOpenCreateGroup}
+                      accessibilityRole="button"
+                    >
+                      <Text style={styles.groupsPrimaryBtnText}>Create group</Text>
+                    </TouchableOpacity>
+                    <TouchableOpacity
+                      style={styles.groupsSecondaryBtn}
+                      onPress={() => navigation.navigate('InviteJoin')}
+                      accessibilityRole="button"
+                    >
+                      <Text style={styles.groupsSecondaryBtnText}>Join with link</Text>
+                    </TouchableOpacity>
+                  </View>
+                )}
+              </View>
+            ) : (
+              <View style={styles.groupsList}>
+                {filteredGroups.map(group => (
+                  <TouchableOpacity
+                    key={`${group.hub_origin}-${group.id}`}
+                    style={styles.groupRowCard}
+                    onPress={() =>
+                      navigation.navigate('GroupDetail', {
+                        hubOrigin: group.hub_origin,
+                        groupId: group.id,
+                      })
+                    }
+                    activeOpacity={0.8}
+                    accessibilityRole="button"
+                    accessibilityLabel={`${group.name}, ${group.member_count} members`}
+                  >
+                    <HubAvatar name={group.name} photoUrl={group.photo_url} size={44} />
+                    <View style={styles.groupRowInfo}>
+                      <View style={styles.groupRowTitleLine}>
+                        <Text style={styles.groupRowName} numberOfLines={1}>
+                          {group.name}
+                        </Text>
+                        {group.role === 'owner' && (
+                          <View style={styles.groupOwnerTag}>
+                            <Text style={styles.groupOwnerTagText}>Owner</Text>
+                          </View>
+                        )}
+                      </View>
+                      <Text style={styles.groupRowMeta} numberOfLines={1}>
+                        {group.member_count} {group.member_count === 1 ? 'member' : 'members'}
+                        {showHubNames ? ` · ${hubNameByOrigin.get(group.hub_origin) ?? group.hub_origin}` : ''}
+                      </Text>
+                    </View>
+                    <Ionicons name="chevron-forward" size={18} color={colors.textMuted} />
+                  </TouchableOpacity>
+                ))}
+              </View>
+            )}
+          </View>
+
+          <Text style={[styles.sectionHeading, { marginBottom: 12 }]}>Collections</Text>
+
           {filteredCollections.length === 0 ? (
             <View style={styles.emptyContainer}>
               <View style={[styles.collectionIconContainer, { backgroundColor: 'rgba(107, 114, 128, 0.1)' }]}>
@@ -670,6 +924,107 @@ const LibraryScreen = () => {
             </TouchableOpacity>
           </View>
         </View>
+      </Modal>
+
+      <Modal
+        visible={showCreateGroupModal}
+        transparent
+        animationType="fade"
+        onRequestClose={() => !creatingGroup && setShowCreateGroupModal(false)}
+      >
+        <KeyboardAvoidingView
+          style={styles.groupModalOverlay}
+          behavior={Platform.OS === 'ios' ? 'padding' : 'height'}
+        >
+          <View style={styles.groupModalContent}>
+            <View style={styles.modalHeader}>
+              <Text style={styles.modalTitle}>New group</Text>
+              <TouchableOpacity
+                onPress={() => setShowCreateGroupModal(false)}
+                disabled={creatingGroup}
+                accessibilityRole="button"
+                accessibilityLabel="Close new group dialog"
+              >
+                <Ionicons name="close" size={24} color={colors.textMuted} />
+              </TouchableOpacity>
+            </View>
+
+            <Text style={styles.inputLabel}>Group Name</Text>
+            <TextInput
+              style={styles.modalInput}
+              placeholder="e.g., Family, Work, Trips"
+              placeholderTextColor={colors.textMuted}
+              value={newGroupName}
+              onChangeText={t => {
+                setNewGroupName(t);
+                if (createGroupError) setCreateGroupError(null);
+              }}
+              maxLength={50}
+              autoFocus
+              editable={!creatingGroup}
+            />
+
+            {hubs.length > 1 && (
+              <>
+                <Text style={styles.inputLabel}>Hub</Text>
+                <ScrollView
+                  horizontal
+                  showsHorizontalScrollIndicator={false}
+                  style={{ marginBottom: 16 }}
+                >
+                  {hubs.map(h => {
+                    const selected = h.origin === newGroupHubOrigin;
+                    return (
+                      <TouchableOpacity
+                        key={h.origin}
+                        style={[
+                          styles.hubSelectChip,
+                          selected && styles.hubSelectChipActive,
+                        ]}
+                        onPress={() => setNewGroupHubOrigin(h.origin)}
+                        disabled={creatingGroup}
+                      >
+                        <Text
+                          style={[
+                            styles.hubSelectChipText,
+                            selected && styles.hubSelectChipTextActive,
+                          ]}
+                        >
+                          {h.name}
+                        </Text>
+                      </TouchableOpacity>
+                    );
+                  })}
+                </ScrollView>
+              </>
+            )}
+
+            {createGroupError && (
+              <Text style={styles.groupCreateError}>{createGroupError}</Text>
+            )}
+
+            <View style={styles.modalButtons}>
+              <TouchableOpacity
+                style={styles.modalButtonCancel}
+                onPress={() => setShowCreateGroupModal(false)}
+                disabled={creatingGroup}
+              >
+                <Text style={styles.modalButtonCancelText}>Cancel</Text>
+              </TouchableOpacity>
+              <TouchableOpacity
+                style={[styles.modalButtonCreate, creatingGroup && { opacity: 0.6 }]}
+                onPress={handleCreateGroup}
+                disabled={creatingGroup}
+              >
+                {creatingGroup ? (
+                  <ActivityIndicator color="#fff" size="small" />
+                ) : (
+                  <Text style={styles.modalButtonCreateText}>Create</Text>
+                )}
+              </TouchableOpacity>
+            </View>
+          </View>
+        </KeyboardAvoidingView>
       </Modal>
 
       <CustomToast
@@ -1095,6 +1450,205 @@ const styles = StyleSheet.create({
   failedCollectionCard: {
     borderColor: colors.error + '55',
     borderWidth: 1.5,
+  },
+  groupsSection: {
+    marginBottom: 24,
+  },
+  sectionHeaderRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    marginBottom: 12,
+  },
+  sectionHeading: {
+    fontSize: 13,
+    fontWeight: '700',
+    color: colors.textMuted,
+    textTransform: 'uppercase',
+    letterSpacing: 0.6,
+  },
+  sectionActions: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 8,
+  },
+  groupHeaderChip: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 5,
+    backgroundColor: colors.backgroundCard,
+    borderWidth: 1,
+    borderColor: colors.border,
+    paddingHorizontal: 10,
+    paddingVertical: 6,
+    borderRadius: 999,
+  },
+  groupHeaderChipText: {
+    color: colors.textSecondary,
+    fontSize: 12,
+    fontWeight: '600',
+  },
+  requestBadge: {
+    backgroundColor: colors.error,
+    minWidth: 18,
+    height: 18,
+    borderRadius: 9,
+    paddingHorizontal: 5,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  requestBadgeText: {
+    color: '#fff',
+    fontSize: 10,
+    fontWeight: '700',
+  },
+  groupHeaderChipPrimary: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 3,
+    backgroundColor: colors.primary,
+    paddingHorizontal: 10,
+    paddingVertical: 6,
+    borderRadius: 999,
+  },
+  groupHeaderChipPrimaryText: {
+    color: '#fff',
+    fontSize: 12,
+    fontWeight: '600',
+  },
+  groupsErrorText: {
+    color: colors.warning,
+    fontSize: 12,
+    marginBottom: 8,
+  },
+  groupsEmptyCard: {
+    backgroundColor: colors.backgroundCard,
+    borderRadius: 14,
+    borderWidth: 1,
+    borderColor: colors.border,
+    padding: 18,
+  },
+  groupsEmptyTitle: {
+    fontSize: 16,
+    fontWeight: '700',
+    color: colors.text,
+    marginBottom: 4,
+  },
+  groupsEmptyText: {
+    fontSize: 13,
+    color: colors.textMuted,
+    lineHeight: 19,
+    marginBottom: 14,
+  },
+  groupsEmptyButtons: {
+    flexDirection: 'row',
+    gap: 10,
+  },
+  groupsPrimaryBtn: {
+    backgroundColor: colors.primary,
+    paddingHorizontal: 14,
+    paddingVertical: 10,
+    borderRadius: 10,
+  },
+  groupsPrimaryBtnText: {
+    color: '#fff',
+    fontSize: 13,
+    fontWeight: '600',
+  },
+  groupsSecondaryBtn: {
+    backgroundColor: `${colors.primary}18`,
+    borderWidth: 1,
+    borderColor: `${colors.primary}45`,
+    paddingHorizontal: 14,
+    paddingVertical: 10,
+    borderRadius: 10,
+  },
+  groupsSecondaryBtnText: {
+    color: colors.primaryLight,
+    fontSize: 13,
+    fontWeight: '600',
+  },
+  groupsList: {
+    gap: 10,
+  },
+  groupRowCard: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    backgroundColor: colors.backgroundCard,
+    borderRadius: 14,
+    borderWidth: 1,
+    borderColor: colors.border,
+    padding: 12,
+    gap: 12,
+  },
+  groupRowInfo: {
+    flex: 1,
+  },
+  groupRowTitleLine: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 8,
+  },
+  groupRowName: {
+    fontSize: 16,
+    fontWeight: '600',
+    color: colors.text,
+    flexShrink: 1,
+  },
+  groupOwnerTag: {
+    backgroundColor: `${colors.primary}28`,
+    paddingHorizontal: 6,
+    paddingVertical: 2,
+    borderRadius: 6,
+  },
+  groupOwnerTagText: {
+    color: colors.primaryLight,
+    fontSize: 10,
+    fontWeight: '700',
+  },
+  groupRowMeta: {
+    fontSize: 12,
+    color: colors.textMuted,
+    marginTop: 2,
+  },
+  groupModalOverlay: {
+    flex: 1,
+    backgroundColor: colors.overlay,
+    justifyContent: 'center',
+    padding: 20,
+  },
+  groupModalContent: {
+    backgroundColor: colors.backgroundCard,
+    borderRadius: 20,
+    padding: 20,
+    borderWidth: 1,
+    borderColor: colors.border,
+  },
+  hubSelectChip: {
+    paddingHorizontal: 12,
+    paddingVertical: 8,
+    borderRadius: 8,
+    backgroundColor: colors.background,
+    borderWidth: 1,
+    borderColor: colors.border,
+    marginRight: 8,
+  },
+  hubSelectChipActive: {
+    backgroundColor: `${colors.primary}28`,
+    borderColor: colors.primary,
+  },
+  hubSelectChipText: {
+    color: colors.textSecondary,
+    fontSize: 13,
+    fontWeight: '600',
+  },
+  hubSelectChipTextActive: {
+    color: colors.primaryLight,
+  },
+  groupCreateError: {
+    color: '#fca5a5',
+    fontSize: 13,
+    marginBottom: 12,
   },
 });
 

@@ -15,6 +15,7 @@ import { Ionicons } from '@expo/vector-icons';
 import { NativeStackScreenProps } from '@react-navigation/native-stack';
 import { RootStackParamList } from '../../App';
 import { colors } from '../theme/colors';
+import { parseInviteLink } from '../services/hubAddress';
 
 type Props = NativeStackScreenProps<RootStackParamList, 'QRScanner'>;
 
@@ -77,19 +78,28 @@ const QRScannerScreen = ({ navigation }: Props) => {
     if (scanned) return;
     setScanned(true);
 
+    // 1. Group invite link (https://.../i/<code> or superbrain://invite?hub=...&code=...)
+    const invite = parseInviteLink(result.data);
+    if (invite) {
+      navigation.replace('InviteJoin', {
+        hubOrigin: invite.hubOrigin,
+        code: invite.code,
+      });
+      return;
+    }
+
+    // 2. SuperBrain personal server connection QR ({ url, token })
     try {
       const data = JSON.parse(result.data);
       if (data.url && data.token) {
-        // Valid SuperBrain QR code
         navigation.navigate('Settings', {
           qrData: { url: data.url, token: data.token },
         } as any);
       } else {
-        // Invalid QR data
         setScanned(false);
       }
     } catch {
-      // Not valid JSON — might not be a SuperBrain QR
+      // Not a recognized QR code
       setScanned(false);
     }
   };
@@ -192,8 +202,8 @@ const QRScannerScreen = ({ navigation }: Props) => {
           <View style={styles.instructionContainer}>
             <Text style={styles.instructionTitle}>Scan QR Code</Text>
             <Text style={styles.instructionText}>
-              Point your camera at the QR code{'\n'}
-              shown in the server terminal
+              Point your camera at a group invite QR code{'\n'}
+              or the QR code shown in your server terminal
             </Text>
           </View>
         </View>
