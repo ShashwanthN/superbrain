@@ -54,7 +54,11 @@ object Notices {
         return PendingIntent.getActivity(context, 0, intent, PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT)
     }
 
-    fun saved(context: Context, id: String, text: String) {
+    /**
+     * Only the latest share has a notice. Android would fold several into one bundle and hide
+     * their Undo buttons.
+     */
+    fun saved(context: Context, id: String, text: String, link: String) {
         val undo = Intent(context, UndoReceiver::class.java)
             .setData(Uri.fromParts("superbrain-undo", id, null))
         val pending = PendingIntent.getBroadcast(
@@ -62,16 +66,22 @@ object Notices {
         )
         val notice = builder(context, SAVED, "Saved to groups", NotificationManager.IMPORTANCE_DEFAULT)
             .setContentTitle(text)
+            .setContentText(link)
             .addAction(0, "Undo", pending)
             .setTimeoutAfter(UNDO_WINDOW_MS)
             .setSilent(true)
             .setAutoCancel(false)
+        notice.extras.putString("share", id)
         // Without notifications there is no Undo, but say where the link went
-        if (!show(context, id, SHARE_ID, notice)) Toast.makeText(context, text, Toast.LENGTH_SHORT).show()
+        if (!show(context, SAVED, SHARE_ID, notice)) Toast.makeText(context, text, Toast.LENGTH_SHORT).show()
     }
 
     fun cancelShare(context: Context, id: String) {
-        NotificationManagerCompat.from(context).cancel(id, SHARE_ID)
+        val shown = context.getSystemService(NotificationManager::class.java).activeNotifications
+            .find { it.tag == SAVED && it.id == SHARE_ID }
+        if (shown?.notification?.extras?.getString("share") == id) {
+            NotificationManagerCompat.from(context).cancel(SAVED, SHARE_ID)
+        }
     }
 
     fun shares(context: Context, origin: String, groupId: String, group: String, shares: List<Share>) {

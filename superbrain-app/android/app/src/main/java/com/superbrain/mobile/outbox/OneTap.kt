@@ -25,7 +25,7 @@ object OneTap {
         val id = UUID.randomUUID().toString()
         Outbox.enqueue(context, Entry(id, link.url, title, System.currentTimeMillis(), true, deliveries))
         ShortcutManagerCompat.reportShortcutUsed(context, shortcutId)
-        Notices.saved(context, id, "Saved to ${if (personal) "me + " else ""}${target.name}")
+        Notices.saved(context, id, "Saved to ${if (personal) "me + " else ""}${target.name}", title ?: link.url)
         return true
     }
 }
