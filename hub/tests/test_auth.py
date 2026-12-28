@@ -1,4 +1,5 @@
 import logging
+import uuid
 from datetime import UTC, datetime
 
 from conftest import code_of, expect, parallel
@@ -15,7 +16,7 @@ def wrong(code: str) -> str:
 def test_sign_up_sign_in_and_out(hub, make_hub):
     hub = make_hub(signup="open")
     reply = hub.ask_for_code("  Asha@Example.com ")
-    assert (reply.status_code, reply.json()) == (202, {})
+    assert reply.status_code == 202 and set(reply.json()) == {"request_id"}
     code = hub.code_for(EMAIL)
     assert len(code) == 6 and code.isdigit()
 
@@ -63,7 +64,7 @@ def test_closed_sign_up_says_the_same_and_sends_nothing(make_hub):
         for address in (known.email, "friend@example.com", "stranger@example.com")
     ]
     replies.append(hub.ask_for_code("other@example.com", invite="not-an-invite"))
-    assert {(r.status_code, r.content) for r in replies} == {(202, b"{}")}
+    assert {(r.status_code, *r.json()) for r in replies} == {(202, "request_id")}
     assert [to for to, _ in hub.outbox.sent] == [known.email, "friend@example.com"]
     # Everyone has a code row, so verify behaves alike; no code matches a stranger's.
     assert hub.sql("SELECT count(*) FROM login_codes") == [(4,)]
@@ -119,7 +120,7 @@ def test_expired_invite_does_not_open_sign_up(hub):
     assert hub.outbox.sent == []
 
 
-def test_a_code_expires_and_a_new_one_replaces_it(hub):
+def test_a_code_belongs_to_its_request_and_expires(hub):
     person = hub.user()
     hub.ask_for_code(person.email)
     first = hub.code_for(person.email)
@@ -129,6 +130,35 @@ def test_a_code_expires_and_a_new_one_replaces_it(hub):
         expect(hub.verify(person.email, first), 401, "code_invalid")
     hub.sql("UPDATE login_codes SET expires_at = now() - interval '1 second'")
     expect(hub.verify(person.email, second), 401, "code_invalid")
+
+
+def test_a_stranger_cannot_use_up_the_tries(hub):
+    person = hub.user()
+    hub.ask_for_code(person.email)
+    mine, code = hub.request_ids[person.email], hub.code_for(person.email)
+    hub.ask_for_code(person.email)  # a stranger asks too, and guesses
+    for request_id in [hub.request_ids[person.email], str(uuid.uuid4()), "nonsense"] * 5:
+        reply = hub.verify(person.email, wrong(code), request_id=request_id)
+        expect(reply, 401, "code_invalid")
+    other = hub.user()
+    expect(hub.verify(other.email, code, request_id=mine), 401, "code_invalid")
+    expect(hub.verify(person.email, code, request_id=mine), 200)
+    assert hub.sql("SELECT count(*) FROM login_codes") == [(0,)]
+
+
+def test_a_stranger_cannot_use_up_the_codes(make_hub):
+    hub = make_hub(trusted_proxies=1)
+
+    def ask(address):
+        return hub.client.post(
+            "/v1/auth/code", json={"email": EMAIL}, headers={"X-Forwarded-For": address}
+        ).status_code
+
+    assert [ask("198.51.100.7") for _ in range(15)] == [202] * 5 + [429] * 10
+    assert ask("198.51.100.8") == 202
+    # From many addresses there is still an end to the mail one person gets.
+    assert [ask(f"203.0.113.{i}") for i in range(20)].count(202) == 14
+    hub.app.state.background.drain()
 
 
 def test_five_tries_only(hub):

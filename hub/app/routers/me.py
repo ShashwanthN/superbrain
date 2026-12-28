@@ -7,7 +7,7 @@ from pydantic import BaseModel, Field, StrictBool
 from sqlalchemy import delete, func, select
 from sqlalchemy.exc import IntegrityError
 
-from .. import feed, images, serialize, validate
+from .. import feed, images, ratelimit, serialize, validate
 from ..deps import Db, Phone, limit_uploads, lock_group, lock_user, my_upload
 from ..errors import ApiError, invalid, not_found, unauthorized
 from ..models import (
@@ -123,9 +123,13 @@ def devices(caller: Phone, db: Db):
 
 @router.delete("/me/devices/{device_id}", status_code=204)
 def remove_device(device_id: str, caller: Phone, db: Db):
+    """Revoke a phone, and with it the servers it linked."""
+    wanted, me_id = validate.path_id(device_id), caller.user.id
+    lock_user(db, me_id)  # so that the phone can't link another meanwhile
+    db.execute(delete(Server).where(Server.device_id == wanted, Server.user_id == me_id))
     gone = db.scalar(
         delete(Device)
-        .where(Device.id == validate.path_id(device_id), Device.user_id == caller.user.id)
+        .where(Device.id == wanted, Device.user_id == me_id)
         .returning(Device.id)
     )
     if gone is None:
@@ -138,6 +142,7 @@ def remove_device(device_id: str, caller: Phone, db: Db):
 def export(request: Request, caller: Phone, db: Db):
     settings = request.app.state.settings
     me_id = caller.user.id
+    ratelimit.hit(db, request, "export", str(me_id))
     time = serialize.time
 
     memberships = db.execute(
@@ -176,11 +181,7 @@ def export(request: Request, caller: Phone, db: Db):
 
     invites = db.scalars(select(Invite).where(Invite.creator_id == me_id))
     removals = db.scalars(select(Removal).where(Removal.user_id == me_id))
-    blocks = db.execute(
-        select(User, Block.created_at)
-        .join(Block, Block.blocked_id == User.id)
-        .where(Block.blocker_id == me_id)
-    ).all()
+    blocks = db.scalars(select(Block).where(Block.blocker_id == me_id))
     reached: dict = {}
     for target in db.scalars(select(ShareTarget).where(ShareTarget.user_id == me_id)):
         reached.setdefault(target.share_id, []).append(str(target.group_id))
@@ -224,8 +225,8 @@ def export(request: Request, caller: Phone, db: Db):
             {"group_id": str(r.group_id), "removed_at": time(r.removed_at)} for r in removals
         ],
         "blocked": [
-            {"person": serialize.person(settings, user), "blocked_at": time(at)}
-            for user, at in blocks
+            {"person": serialize.blocked(block), "blocked_at": time(block.created_at)}
+            for block in blocks
         ],
     }
 

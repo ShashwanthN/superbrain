@@ -24,7 +24,11 @@ object ShareTargets {
     private const val CATEGORY = "com.superbrain.mobile.category.GROUP_SHARE"
     private const val ICON_SIZE = 216
     private val photos = Executors.newSingleThreadExecutor()
-    private val images = OkHttpClient.Builder().callTimeout(20, TimeUnit.SECONDS).build()
+    private val images = OkHttpClient.Builder()
+        .followRedirects(false)
+        .followSslRedirects(false)
+        .callTimeout(20, TimeUnit.SECONDS)
+        .build()
 
     private fun published(context: Context, config: Config): List<Target> {
         val signedIn = config.origins().filter { config.hub(it) != null }.toSet()

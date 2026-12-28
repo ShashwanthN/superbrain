@@ -554,7 +554,7 @@ const HubProfileScreen = ({ navigation, route }: Props) => {
               <View style={styles.switchTextWrap}>
                 <Text style={styles.switchTitle}>Use my server for summaries</Text>
                 <Text style={styles.switchSubtitle}>
-                  Links you share are analysed by your server, and only the summary and picture are sent.
+                  Links you share are analysed by your server, and only the summary and picture are sent. Whoever runs this hub could check if a link is in your library, so use this only with a hub you trust.
                 </Text>
               </View>
               {serverLinkBusy ? (
@@ -705,7 +705,7 @@ const HubProfileScreen = ({ navigation, route }: Props) => {
       <ConfirmDialog
         visible={revokeTarget !== null}
         title="Sign out this phone?"
-        message={`"${revokeTarget?.name ?? 'This device'}" will lose access to ${hub?.name ?? hubOrigin} until it signs in again with a new email code.`}
+        message={`"${revokeTarget?.name ?? 'This device'}" will lose access to ${hub?.name ?? hubOrigin} until it signs in again with a new email code. If it linked a server for summaries, that link ends too.`}
         confirmText="Sign out"
         destructive
         loading={revoking}

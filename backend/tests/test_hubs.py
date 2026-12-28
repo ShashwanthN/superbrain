@@ -776,6 +776,16 @@ def test_result_is_retried_until_the_lease_runs_out(
     assert db.check_cache(CODE) and hub_status(client) in (["ok"], ["unreachable"])
 
 
+def test_an_endless_reply_is_cut_off(client, db, hub, make_hub, analyzer, worker, start_client):
+    link(client, hub)
+    hub.jobs.append({"id": "big", "url": URL, "padding": "x" * 200_000})
+    start_client()
+    wait_until(lambda: hub_status(client) == ["unreachable"])
+    assert not jobs(db)
+    hub.add_job()
+    wait_until(lambda: hub.results)
+
+
 def test_hub_down_then_back(client, db, hub, make_hub, analyzer, worker, start_client):
     analyzer.gate.clear()
     other = make_hub()

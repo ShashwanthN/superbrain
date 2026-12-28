@@ -19,8 +19,12 @@ DAY = 86400
 # name: (hits allowed, window in seconds)
 LIMITS: dict[str, tuple[int, int]] = {
     "code_address": (20, HOUR),
+    # Per email and address, so that nobody can use up another person's.
     "code_email_hour": (5, HOUR),
     "code_email_day": (10, DAY),
+    # Per email, from anywhere: bounds mail to one person, and guesses at their codes.
+    "code_everyone_hour": (20, HOUR),
+    "code_everyone_day": (30, DAY),
     "verify_address": (60, HOUR),
     "invite_view": (120, HOUR),
     "people": (60, 60),
@@ -32,6 +36,8 @@ LIMITS: dict[str, tuple[int, int]] = {
     "server_create": (50, DAY),
     "job_claim": (1200, HOUR),  # per server, as is the next
     "job_call": (1200, HOUR),
+    "changes": (1200, HOUR),  # per phone
+    "export": (20, HOUR),
 }
 
 

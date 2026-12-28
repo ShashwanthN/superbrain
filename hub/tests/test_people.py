@@ -61,6 +61,30 @@ def test_blocking(hub):
     expect(them.post(f"/groups/{theirs}/requests", {"user_id": me.id}), 201)
 
 
+def test_a_block_reveals_nobody(hub):
+    me, them, gone = hub.user(), hub.user("asha", name="Asha"), hub.user()
+    expect(me.put(f"/blocks/{them.id}"), 404, "not_found")  # private, and we share nothing
+    group = hub.group(me, them)
+    expect(me.put(f"/blocks/{them.id}"), 204)
+    expect(them.delete(f"/groups/{group}/members/{them.id}"), 204)
+    expect(them.patch("/me", {"name": "New name", "handle": "asha2"}), 200)
+    expected = {"id": them.id, "name": "Asha", "handle": "asha", "photo_url": None}
+    assert expect(me.get("/blocks"), 200)["people"] == [expected]
+    assert expect(me.get("/me/export"), 200)["blocked"][0]["person"] == expected
+    # Someone who left is still named under what they shared.
+    hub.add(group, gone)
+    hub.share(gone, group)
+    expect(gone.delete(f"/groups/{group}/members/{gone.id}"), 204)
+    expect(me.put(f"/blocks/{gone.id}"), 204)
+
+
+def test_someone_who_asked_can_be_blocked(hub):
+    me, them = hub.user("me_public", public=True), hub.user()
+    request = expect(them.post(f"/groups/{hub.group(them)}/requests", {"user_id": me.id}), 201)
+    expect(me.post(f"/requests/{request['id']}/decline"), 204)
+    expect(me.put(f"/blocks/{them.id}"), 204)
+
+
 def test_bad_blocks(hub):
     me = hub.user()
     expect(me.put(f"/blocks/{me.id}"), 422, "invalid")
@@ -74,6 +98,7 @@ def test_blocking_while_being_asked(hub):
         hub.sql("UPDATE users SET handle = 'h_' || left(md5(id::text), 8), is_public = true WHERE id = :i", i=me.id)
         them = hub.user()
         group = hub.group(them)
+        hub.group(me, them)
         parallel(
             lambda: me.put(f"/blocks/{them.id}"),
             lambda: them.post(f"/groups/{group}/requests", {"user_id": me.id}),
@@ -84,5 +109,6 @@ def test_blocking_while_being_asked(hub):
 def test_both_block_each_other_at_once(hub):
     for _ in range(5):
         one, two = hub.user(), hub.user()
+        hub.group(one, two)
         replies = parallel(lambda: one.put(f"/blocks/{two.id}"), lambda: two.put(f"/blocks/{one.id}"))
         assert [r.status_code for r in replies] == [204, 204]

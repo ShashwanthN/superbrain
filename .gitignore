@@ -42,6 +42,10 @@ backend/temp/
 backend/static/
 backend/*.apk
 
+# ── Hub backups ──────────────────────────────────────────────────────────────
+hub/*.sql
+hub/*.tar.gz
+
 # ── Mobile app ───────────────────────────────────────────────────────────────
 superbrain-app/node_modules/
 superbrain-app/.expo/

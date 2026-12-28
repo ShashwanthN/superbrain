@@ -46,7 +46,7 @@ _SHORT_URL_DOMAINS = {
 
 def _is_short_url(netloc: str) -> bool:
     """Return True if the domain is a known URL shortener."""
-    netloc = netloc.lower().lstrip("www.")
+    netloc = netloc.lower()
     return any(netloc == d or netloc.endswith("." + d) for d in _SHORT_URL_DOMAINS)
 
 

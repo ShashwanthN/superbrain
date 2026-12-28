@@ -60,9 +60,12 @@ class User(Base):
 
 
 class LoginCode(Base):
+    """One request for a code. Its ID goes only to the phone that asked."""
+
     __tablename__ = "login_codes"
 
-    email: Mapped[str] = mapped_column(String(254), primary_key=True)
+    id: Mapped[uuid.UUID] = _id()
+    email: Mapped[str] = mapped_column(String(254), index=True)
     code_hash: Mapped[bytes]
     expires_at: Mapped[datetime]
     attempts: Mapped[int] = mapped_column(default=0)
@@ -162,6 +165,9 @@ class Block(Base):
     blocker_id: Mapped[uuid.UUID] = _ref("users.id", primary_key=True)
     blocked_id: Mapped[uuid.UUID] = _ref("users.id", primary_key=True, index=True)
     created_at: Mapped[datetime]
+    # As they were when blocked, so that a block doesn't follow a private profile.
+    name: Mapped[str] = mapped_column(String(50))
+    handle: Mapped[str | None] = mapped_column(String(20))
 
 
 class Post(Base):
@@ -249,6 +255,10 @@ class Server(Base):
 
     id: Mapped[uuid.UUID] = _id()
     user_id: Mapped[uuid.UUID] = _ref("users.id", index=True)
+    # The phone that linked it: revoking that phone unlinks it too.
+    device_id: Mapped[uuid.UUID | None] = mapped_column(
+        ForeignKey("devices.id", ondelete="SET NULL"), index=True
+    )
     name: Mapped[str] = mapped_column(String(50))
     key_hash: Mapped[bytes] = mapped_column(unique=True)
     created_at: Mapped[datetime]

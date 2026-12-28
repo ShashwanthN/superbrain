@@ -43,6 +43,7 @@ RENEW_EVERY = 5 * 60
 FAILURE_RETRY = 60 * 60
 MIN_WAIT_RETRY = 5 * 60     # the local queue looks at retries every 150 s
 MAX_RETRY_AFTER = 86400
+MAX_REPLY = 64 * 1024  # bytes; real ones are a few hundred
 
 _JOB_ID = re.compile(r"[A-Za-z0-9_-]{1,64}")
 _PRIVATE_NETWORKS = tuple(ipaddress.ip_network(n) for n in (
@@ -160,7 +161,8 @@ class HubClient:
     async def _serve(self, link):
         origin, key = link["origin"], link["key"]
         async with httpx.AsyncClient(
-            base_url=f"{origin}/v1", headers={"Authorization": f"Bearer {key}"},
+            base_url=f"{origin}/v1", headers={
+                "Authorization": f"Bearer {key}", "Accept-Encoding": "identity"},
             follow_redirects=False,  # or the key could be sent elsewhere
             trust_env=False, timeout=REQUEST_TIMEOUT,
         ) as http:
@@ -195,8 +197,14 @@ class HubClient:
                 await asyncio.sleep(pause)
 
     async def _request(self, http, link, path, **kwargs):
+        """POST to the hub. Returns the status and the body."""
+        body = bytearray()
         try:
-            response = await http.post(path, **kwargs)
+            async with http.stream("POST", path, **kwargs) as response:
+                async for chunk in response.aiter_raw():
+                    body += chunk
+                    if len(body) > MAX_REPLY:
+                        raise _Unreachable("reply too large")
         except httpx.HTTPError as e:
             raise _Unreachable(type(e).__name__) from None
         code = response.status_code
@@ -213,15 +221,15 @@ class HubClient:
             raise _Unreachable(f"HTTP {code}")
         self._failures[link["origin"]] = 0
         self.db.set_hub_status(link["origin"], link["key"], "ok")
-        return response
+        return code, bytes(body)
 
     async def _claim(self, http, link):
-        response = await self._request(http, link, "/jobs/claim", json={"wait": CLAIM_WAIT},
-                                       timeout=CLAIM_WAIT + REQUEST_TIMEOUT)
-        if response.status_code == 204:
+        code, body = await self._request(http, link, "/jobs/claim", json={"wait": CLAIM_WAIT},
+                                         timeout=CLAIM_WAIT + REQUEST_TIMEOUT)
+        if code == 204:
             return
         try:
-            job = response.json()
+            job = json.loads(body)
             job_id, url = job["id"], job["url"]
             if not _JOB_ID.fullmatch(job_id) or not isinstance(url, str) or len(url) > 4096:
                 raise ValueError

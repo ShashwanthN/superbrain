@@ -26,6 +26,14 @@ _YOUTUBE_HOSTS = (
     "youtube-nocookie.com", "www.youtube-nocookie.com",
 )
 
+# The same shorteners as in link_checker.py; a test compares the two.
+SHORT_HOSTS = frozenset(
+    {
+        "share.google", "goo.gl", "bit.ly", "t.co", "tinyurl.com", "ow.ly", "buff.ly",
+        "short.gy", "rb.gy", "shorturl.at", "is.gd", "v.gd", "cutt.ly",
+    }
+)
+
 _LOCAL_NAMES = ("localhost", "local", "internal", "home.arpa")
 _PRIVATE_IPV4 = tuple(
     ipaddress.IPv4Network(network)
@@ -63,6 +71,12 @@ def kind(link_id: str) -> str | None:
     if re.fullmatch(r"[A-Za-z0-9_-]{1,64}", link_id) and not link_id.startswith(("YT_", "WP_")):
         return "instagram"
     return None
+
+
+def is_short(url: str) -> bool:
+    """Whether a server opens this link to find the one behind it."""
+    host = urlparse(url).netloc.lower()
+    return any(host == short or host.endswith("." + short) for short in SHORT_HOSTS)
 
 
 def canonical_url(link_id: str) -> str | None:

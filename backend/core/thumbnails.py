@@ -21,6 +21,7 @@ from core.url_guard import safe_get
 logger = logging.getLogger(__name__)
 
 MAX_BYTES = 8 * 1024 * 1024
+FORMATS = ("JPEG", "PNG", "WEBP", "GIF")  # not every rare parser Pillow has
 MAX_PIXELS = 40_000_000
 MAX_SIDE = 640
 TIMEOUT = 10
@@ -81,7 +82,7 @@ def _read(response) -> bytes | None:
 
 
 def _resize(data: bytes) -> bytes | None:
-    with Image.open(io.BytesIO(data)) as source:
+    with Image.open(io.BytesIO(data), formats=FORMATS) as source:
         if source.width * source.height > MAX_PIXELS:
             return None
         image = ImageOps.exif_transpose(source).convert("RGB")

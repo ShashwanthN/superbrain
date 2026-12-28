@@ -37,15 +37,11 @@ def search(request: Request, caller: Phone, db: Db, handle: str = ""):
 
 
 @router.get("/blocks")
-def blocks(request: Request, caller: Phone, db: Db):
+def blocks(caller: Phone, db: Db):
     rows = db.scalars(
-        select(User)
-        .join(Block, Block.blocked_id == User.id)
-        .where(Block.blocker_id == caller.user.id)
-        .order_by(Block.created_at)
+        select(Block).where(Block.blocker_id == caller.user.id).order_by(Block.created_at)
     )
-    settings = request.app.state.settings
-    return {"people": [serialize.person(settings, user) for user in rows]}
+    return {"people": [serialize.blocked(block) for block in rows]}
 
 
 @router.put("/blocks/{user_id}", status_code=204)
@@ -57,11 +53,19 @@ def block(user_id: str, caller: Phone, db: Db):
     found = {i: lock_user(db, i) for i in sorted((me_id, other))}
     if found[me_id] is None:
         raise unauthorized()
-    if found[other] is None:
+    them = found[other]
+    # Otherwise a block would tell who is behind an ID.
+    if them is None or not membership.can_see(db, me_id, them):
         raise not_found()
     db.execute(
         insert(Block)
-        .values(blocker_id=me_id, blocked_id=other, created_at=now())
+        .values(
+            blocker_id=me_id,
+            blocked_id=other,
+            created_at=now(),
+            name=them.name,
+            handle=them.handle,
+        )
         .on_conflict_do_nothing()
     )
     membership.close_requests(

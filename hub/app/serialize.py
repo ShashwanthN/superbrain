@@ -7,7 +7,7 @@ from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
 from .config import Settings
-from .models import Group, JoinRequest, Membership, Post, PostSharer, User
+from .models import Block, Group, JoinRequest, Membership, Post, PostSharer, User
 
 
 def time(value: datetime) -> str:
@@ -24,6 +24,15 @@ def person(settings: Settings, user: User) -> dict:
         "handle": user.handle,
         "name": user.name,
         "photo_url": image_url(settings, user.photo),
+    }
+
+
+def blocked(block: Block) -> dict:
+    return {
+        "id": str(block.blocked_id),
+        "handle": block.handle,
+        "name": block.name,
+        "photo_url": None,
     }
 
 

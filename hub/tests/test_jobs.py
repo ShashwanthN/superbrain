@@ -1,13 +1,17 @@
 """Linked servers and the jobs they take."""
 
+import ast
+import re
 import threading
 import time
 import uuid
 from datetime import timedelta
+from pathlib import Path
+from types import SimpleNamespace
 
 import httpx
 import pytest
-from conftest import Server, expect, make_settings, parallel, picture
+from conftest import Actor, Server, expect, make_settings, parallel, picture
 
 from app import links, ratelimit, security
 from app.routers import servers as route
@@ -288,6 +292,52 @@ def test_a_server_cannot_give_its_page_the_id_of_another(hub):
     assert (post["link_id"], post["url"]) == (page.link_id, page.url)
 
 
+def test_a_server_cannot_move_a_link(hub):
+    """Only a short link leads elsewhere, and not once someone else shared it too."""
+    owner, other = hub.user(), hub.user()
+    group = hub.group(owner, other)
+    worker = hub.worker(other)
+    evil = links.parse("https://evil.example/login")
+    page = "https://bank.example/page"
+    hub.share(owner, group, url=page)
+    hub.share(other, group, url=page)
+    job = worker.job()
+    expect(worker.result(job, link_id=evil.link_id, url=evil.url), 422, "invalid")
+    expect(worker.result(job), 204)
+    assert only_post(hub, owner)["url"] == page
+
+    hub.share(owner, group, url=SHORT)
+    hub.share(other, group, url=SHORT)
+    expect(worker.result(worker.job(), link_id=evil.link_id, url=evil.url, summary="Short"), 204)
+    posts = {p["url"]: p for p in hub.posts(owner)}
+    assert set(posts) == {page, SHORT}
+    assert posts[SHORT]["summary"] == "Short" and posts[SHORT]["link_id"] == links.parse(SHORT).link_id
+
+
+def test_the_same_short_links_as_the_server():
+    source = Path(__file__).parents[2] / "backend" / "core" / "link_checker.py"
+    block = re.search(r"_SHORT_URL_DOMAINS = (\{.*?\})", source.read_text(), re.DOTALL)[1]
+    assert ast.literal_eval(block) == links.SHORT_HOSTS
+    assert links.is_short("https://www.bit.ly/a") and not links.is_short("https://wow.ly/a")
+
+
+def test_a_revoked_phone_takes_its_servers_along(hub):
+    person, group, worker, _ = setup(hub)
+    worker.job()
+    hub.ask_for_code(person.email)
+    key = expect(hub.verify(person.email, hub.code_for(person.email)), 200)["key"]
+    new = Actor(hub.client, SimpleNamespace(id=person.id, email=person.email, name=person.name), key)
+    kept = hub.worker(new)
+    [old] = [d for d in expect(new.get("/me/devices"), 200)["devices"] if not d["current"]]
+    expect(new.delete(f"/me/devices/{old['id']}"), 204)
+    expect(worker.claim(), 401, "unauthorized")
+    assert [s["id"] for s in expect(new.get("/servers"), 200)["servers"]] == [kept.id]
+    assert kept.job()["attempt"] == 2
+    # Signing out keeps them.
+    expect(new.delete("/auth/session"), 204)
+    expect(kept.claim(), 204)
+
+
 def test_a_short_link_turns_out_to_be_a_video(hub):
     person, group, worker, _ = setup(hub, SHORT)
     expect(worker.result(worker.job(), link_id=VIDEO, url=VIDEO_URL, content_type="youtube"), 204)
@@ -312,7 +362,6 @@ def test_two_posts_that_turn_out_to_be_one_merge(hub, state):
         first_job = first.job()
     mine = str(uuid.uuid4())
     other = hub.share(two, group, url=SHORT, share_id=mine)["posts"][0]
-    hub.share(one, group, url=SHORT)
     cursors = hub.changes(one)["cursors"]
 
     job = second.job()
@@ -333,7 +382,6 @@ def test_two_posts_that_turn_out_to_be_one_merge(hub, state):
         expect(first.result(first_job), 409, "lease_lost")
     # Both shares now lead to the one post.
     expect(two.delete(f"/shares/{mine}"), 204)
-    expect(one.delete(f"/shares/{original}"), 204)
     assert [s["person"]["id"] for s in only_post(hub, one)["sharers"]] == [one.id]
 
 
@@ -409,6 +457,13 @@ def test_unlinking_frees_the_job(hub):
     worker.job()
     expect(person.delete(f"/servers/{worker.id}"), 204)
     assert hub.worker(person).job()["attempt"] == 2
+
+
+def test_a_server_waits_only_twice_at_once(hub, quick_poll):
+    worker = hub.worker(hub.user())
+    replies = parallel(*[lambda: worker.claim(wait=0.5)] * 5)
+    assert sorted(r.status_code for r in replies) == [204, 204, 429, 429, 429]
+    expect(worker.claim(), 204)
 
 
 def test_job_limits(hub, monkeypatch):

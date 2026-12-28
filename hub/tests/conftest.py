@@ -214,6 +214,7 @@ class Hub:
         self.settings = server.app.state.settings
         self.outbox = server.outbox
         self.count = 0
+        self.request_ids: dict[str, str] = {}  # the last one per email
 
     def db(self) -> Session:
         return Session(self.app.state.engine, expire_on_commit=False)
@@ -307,10 +308,13 @@ class Hub:
     def ask_for_code(self, email: str, **extra) -> httpx.Response:
         response = self.client.post("/v1/auth/code", json={"email": email, **extra})
         self.app.state.background.drain()
+        if response.status_code == 202:
+            self.request_ids[email.strip().lower()] = response.json()["request_id"]
         return response
 
     def verify(self, email: str, code: str, **extra) -> httpx.Response:
-        body = {"email": email, "code": code, "device_name": "Pixel"} | extra
+        request_id = self.request_ids.get(email, str(uuid.uuid4()))
+        body = {"email": email, "request_id": request_id, "code": code, "device_name": "Pixel"} | extra
         return self.client.post("/v1/auth/verify", json=body)
 
     def code_for(self, email: str) -> str:

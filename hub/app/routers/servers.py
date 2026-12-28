@@ -5,6 +5,7 @@ A server only ever sees jobs for posts its owner shared into a group they're sti
 
 import asyncio
 import uuid
+from collections import Counter
 from datetime import timedelta
 from typing import Literal
 
@@ -17,7 +18,7 @@ from starlette.concurrency import run_in_threadpool
 from .. import feed, images, links, membership, ratelimit, security, serialize, validate
 from ..deps import Db, Phone, ServerKey, lock_group, lock_user
 from ..errors import ApiError, invalid, not_found, unauthorized
-from ..models import Group, Job, Membership, Post, PostSharer, Server, ShareTarget
+from ..models import Device, Group, Job, Membership, Post, PostSharer, Server, ShareTarget
 
 router = APIRouter()
 
@@ -25,6 +26,9 @@ MAX_SERVERS = 10
 THUMBNAIL_SIDE = 720
 POLL = 1.0  # seconds between looks for work while a server waits
 MAX_RETRY_AFTER = 86400
+MAX_CLAIMS = 2  # open at once per server: a new connection beside one that hung
+
+_claims: Counter = Counter()  # by server, in this process
 
 
 class ServerBody(BaseModel):
@@ -61,13 +65,18 @@ def create(body: ServerBody, request: Request, caller: Phone, db: Db):
     name = validate.line(body.name, 50, "Name")
     me_id = caller.user.id
     ratelimit.hit(db, request, "server_create", str(me_id))
-    if lock_user(db, me_id) is None:
+    gone = lock_user(db, me_id) is None
+    if gone or db.get(Device, caller.device.id, populate_existing=True) is None:
         raise unauthorized()
     if db.scalar(select(func.count()).where(Server.user_id == me_id)) >= MAX_SERVERS:
         raise ApiError(409, "too_many_servers", f"You can link {MAX_SERVERS} servers at most")
     key = security.new_server_key()
     server = Server(
-        user_id=me_id, name=name, key_hash=security.token_hash(key), created_at=security.now()
+        user_id=me_id,
+        device_id=caller.device.id,
+        name=name,
+        key_hash=security.token_hash(key),
+        created_at=security.now(),
     )
     db.add(server)
     db.commit()
@@ -120,6 +129,20 @@ def working(request: Request, server: ServerKey, db: Db) -> Server:
 @router.post("/jobs/claim")
 async def claim(body: ClaimBody, request: Request, server: Server = Depends(claiming)):
     """Long poll. While waiting it holds no database connection and no thread."""
+    if _claims[server.id] >= MAX_CLAIMS:
+        raise ApiError(
+            429, "slow_down", "This server is already waiting", headers={"Retry-After": "5"}
+        )
+    _claims[server.id] += 1
+    try:
+        return await _wait_for_job(body, request, server)
+    finally:
+        _claims[server.id] -= 1
+        if not _claims[server.id]:
+            del _claims[server.id]
+
+
+async def _wait_for_job(body: ClaimBody, request: Request, server: Server):
     engine = request.app.state.engine
     clock = asyncio.get_running_loop().time
     deadline = clock() + body.wait
@@ -236,8 +259,25 @@ def fail(job_id: str, body: FailBody, db: Db, server: Server = Depends(working))
     return Response(status_code=204)
 
 
+def holding(job_id: str, db: Db, server: Server = Depends(working)) -> Server:
+    """A first look, before megabytes are read and decoded. _leased decides."""
+    try:
+        wanted = uuid.UUID(job_id)
+    except ValueError:
+        raise _lost() from None
+    held = db.scalar(
+        select(Job.id).where(
+            Job.id == wanted, Job.server_id == server.id, Job.lease_until > security.now()
+        )
+    )
+    db.commit()  # gives the connection back while the body arrives
+    if held is None:
+        raise _lost()
+    return server
+
+
 # The form is read only after the server has been checked.
-async def result_form(request: Request, server: Server = Depends(working)):
+async def result_form(request: Request, server: Server = Depends(holding)):
     async with request.form(max_files=1, max_fields=5) as form:
         text = form.get("result")
         if not isinstance(text, str):
@@ -287,18 +327,23 @@ def _apply(db: Session, server: Server, job_id: str, result: Result, new: str | 
     group, post, job = _leased(db, server, job_id)
     link = other = None
     if result.link_id != post.link_id:
-        # Only a web address can turn out to be something else (a short link).
-        if post.content_type != "webpage":
+        # Only a short link can turn out to be something else.
+        if not links.is_short(post.url):
             raise invalid("Invalid result: link_id differs from the job's")
         # Worked out here, so a server can't pass its page off as another one.
         link = links.parse(result.url or "")
         if link.link_id != result.link_id:
             raise invalid("Invalid result: link_id doesn't belong to url")
-        other = db.scalar(
-            select(Post)
-            .where(Post.group_id == group.id, Post.link_id == result.link_id)
-            .execution_options(populate_existing=True)
-        )
+        # Where it leads is only this server's word. That is enough for what its owner
+        # shared, but must not put another address under someone else's name.
+        if _shared_by_others(db, post, server):
+            link = None
+        else:
+            other = db.scalar(
+                select(Post)
+                .where(Post.group_id == group.id, Post.link_id == result.link_id)
+                .execution_options(populate_existing=True)
+            )
 
     files = {new}
     if other is None:
@@ -325,6 +370,13 @@ def _apply(db: Session, server: Server, job_id: str, result: Result, new: str | 
         target.thumbnail = new or target.thumbnail or (post.thumbnail if other else None)
     feed.touch(group, target)
     return files - {target.thumbnail, None}
+
+
+def _shared_by_others(db: Session, post: Post, server: Server) -> bool:
+    others = select(PostSharer.user_id).where(
+        PostSharer.post_id == post.id, PostSharer.user_id != server.user_id
+    )
+    return db.scalar(others.limit(1)) is not None
 
 
 def _merge(db: Session, group: Group, source: Post, into: Post) -> None:

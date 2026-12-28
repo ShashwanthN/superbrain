@@ -21,6 +21,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **Analyze Without Waiting**: `/analyze` accepts `"wait": false` to queue a link and answer at once.
 
 ### Security
+- **Hub Review**: Fixes from a security review. A member's server can no longer change where another member's link leads, strangers can't block your sign-in, and removing someone cancels the group's invite links. Large uploads are read only after sign-in is checked.
 - **Stored Keys (app)**: The hub keys and the background sender's copy of the access token are encrypted with Android's Keystore.
 - **Access Token Leak**: `/connect-info` no longer returns the access token in any environment.
 - **Private Address Links**: Links, redirects and thumbnails that lead to private or local network addresses are refused. Page downloads ignore proxy environment variables.

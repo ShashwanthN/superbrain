@@ -41,11 +41,12 @@ Post    {id, group_id, link_id, url, title|null, summary|null, tags: [], categor
 
 | Route | Body | Reply |
 |---|---|---|
-| `POST /auth/code` | `{email, invite?}` | 202 `{}`, always the same reply |
-| `POST /auth/verify` | `{email, code, device_name, invite?}` | 200 `{key, user: Me, is_new}`; 401 `code_invalid` |
+| `POST /auth/code` | `{email, invite?}` | 202 `{request_id}`, whether or not the email has an account |
+| `POST /auth/verify` | `{email, request_id, code, device_name, invite?}` | 200 `{key, user: Me, is_new}`; 401 `code_invalid` |
 | `DELETE /auth/session` | | 204, revokes this key |
 
-- Codes: 6 digits, 10 minutes, 5 tries, one use. Asking again replaces the old code. Limited per email and per address.
+- Codes: 6 digits, 10 minutes, 5 tries, one use. A code works only with the `request_id` of its own request, so a stranger who asks for codes for your email can't use up your tries. Signing in ends all open codes for that email.
+- Limited per address, per email from one address, and per email overall.
 - With `signup: "closed"`, a new account needs a valid `invite` code or an allowed email address. Otherwise no email is sent, and the reply is still 202.
 - Signing in doesn't join the invite's group. The app calls join next.
 
@@ -56,7 +57,7 @@ Post    {id, group_id, link_id, url, title|null, summary|null, tags: [], categor
 | `GET /me` | `Me` |
 | `PATCH /me` `{handle?, name?, is_public?}` | Handle is `[a-z0-9_]{3,20}`. 409 `handle_taken`. Going public without a handle: 422 `handle_required` |
 | `PUT /me/photo` (multipart `file`), `DELETE /me/photo` | `Me` |
-| `GET /me/devices`, `DELETE /me/devices/{id}` | `{devices: [{id, name, current, last_seen}]}`; 204 |
+| `GET /me/devices`, `DELETE /me/devices/{id}` | `{devices: [{id, name, current, last_seen}]}`; 204. Also unlinks the servers that phone linked. Signing out (`DELETE /auth/session`) doesn't |
 | `GET /me/export` | Everything the hub holds about you |
 | `DELETE /me` `{confirm: "DELETE"}` | 204. 409 `owns_groups` with `groups: [{id, name}]` in `error` if you own groups with other members. Groups with only you in them are deleted |
 
@@ -67,7 +68,7 @@ A new account has `name` set to the part of the email before the @, no handle, a
 | Route | Notes |
 |---|---|
 | `GET /people?handle=ash` | Public profiles whose handle starts with this (3 letters or more), 20 at most: `{people: [Person]}`. Never you, or anyone blocked in either direction |
-| `GET /blocks`, `PUT /blocks/{user_id}`, `DELETE /blocks/{user_id}` | `{people: [Person]}`; 204; 204. Blocking also ends open requests between you |
+| `GET /blocks`, `PUT /blocks/{user_id}`, `DELETE /blocks/{user_id}` | `{people: [Person]}`; 204; 204. Blocking also ends open requests between you.<br>You can block public profiles, people you share a group with, people whose shares you see, people who sent you a request and people you removed from your group. Anyone else: 404. The list shows names as they were when blocked, without photos |
 
 ## Groups
 
@@ -79,7 +80,7 @@ A new account has `name` set to the part of the email before the @, no handle, a
 | `PATCH /groups/{id}` `{name}`, `PUT` and `DELETE /groups/{id}/photo` | Owner | `Group` |
 | `DELETE /groups/{id}` | Owner | 204 |
 | `GET /groups/{id}/members` | Member | `{members: [{person, role, joined_at}]}` |
-| `DELETE /groups/{id}/members/{user_id}` | Owner, or yourself to leave | 204. Owner leaving: 409 `owner_must_hand_over` |
+| `DELETE /groups/{id}/members/{user_id}` | Owner, or yourself to leave | 204. Owner leaving: 409 `owner_must_hand_over`. Removing someone cancels all of the group's invites |
 | `POST /groups/{id}/owner` `{user_id}` | Owner | `Group`. The new owner must be a member |
 
 At most 100 members per group and 50 groups per person (409 `group_full`, 409 `too_many_groups`).
@@ -98,7 +99,7 @@ At most 100 members per group and 50 groups per person (409 `group_full`, 409 `t
 | `GET /invites/{code}`, no key | `{group: {name, photo_url, member_count}, invited_by: {name}, expires_at}`; 404 `invite_invalid` |
 | `POST /invites/{code}/join` | `Group`, also if you're already in it. 403 `removed_from_group` |
 
-- Requests last 14 days, invites 7. An invite stops working when its creator leaves.
+- Requests last 14 days, invites 7. An invite stops working when its creator leaves, or when the owner removes anyone: that person may hold it and could use it with a new account.
 - Someone the owner removed can only come back through a request from the owner.
   If their profile is private, they have to make it public first.
 - A block hides you from search and stops requests between you. It doesn't keep the other person out of a group they have an invite link for.
@@ -151,14 +152,15 @@ At most 100 members per group and 50 groups per person (409 `group_full`, 409 `t
 |---|---|---|
 | `POST /servers` `{name}` | Phone | 201 `{id, name, key}`. The key is only shown here. 10 at most: 409 `too_many_servers` |
 | `GET /servers`, `DELETE /servers/{id}` | Phone | `{servers: [{id, name, last_seen}]}`; 204 |
-| `POST /jobs/claim` `{wait: 0 to 25}` | Server | 200 `{id, url, link_id, attempt, lease_until}`, or 204 after `wait` seconds with no work |
+| `POST /jobs/claim` `{wait: 0 to 25}` | Server | 200 `{id, url, link_id, attempt, lease_until}`, or 204 after `wait` seconds with no work. 429 if this server already has 2 claims open |
 | `POST /jobs/{id}/renew` | Server | `{lease_until}`; 409 `lease_lost` |
 | `POST /jobs/{id}/result` | Server | Multipart: `result`, JSON `{link_id, url, title, summary, tags, category, content_type}`, and an optional `thumbnail` file. 204; 409 `lease_lost` |
 | `POST /jobs/{id}/fail` `{reason, retry: bool, retry_after?}` | Server | 204; 409 `lease_lost`. The job isn't handed out again for `retry_after` seconds (0 by default, 86400 at most) |
 
 - A server gets jobs for posts its owner has shared. It sees nothing else.
 - A lease lasts 15 minutes. After 3 attempts, or `retry: false`, the post is `failed`.
-- `url` in a result is the address the server ended up at. If the result's `link_id` differs from the job's (a short link), the hub works the ID out from `url` itself and refuses one that doesn't match (422). The post then takes the new ID and address. If the group already has that link, the two posts merge.
+- `url` in a result is the address the server ended up at. Its `link_id` may differ from the job's only if the job's link is a short link (422 otherwise; the list is in `link_checker.py`). The hub works the ID out from `url` itself and refuses one that doesn't match (422). The post then takes the new ID and address. If the group already has that link, the two posts merge.
+- If someone else shared the same short link too, the post keeps its address and only takes the summary. One member's server must not decide where another member's link leads.
 - In a result, `result` is a plain form field and only `thumbnail` is a file. The hub cuts text that is too long: title 300, summary 20,000, 30 tags of 60, category 60.
 - `analysed_by` is the server's name.
 

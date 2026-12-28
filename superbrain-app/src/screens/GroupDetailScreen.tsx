@@ -387,6 +387,10 @@ const GroupDetailScreen = ({ navigation, route }: Props) => {
       showToast('Set up your server in Settings to save to your brain.', 'warning');
       return;
     }
+    if (!isSafeOpenUrl(post.url)) {
+      showToast("This link can't be saved.", 'error');
+      return;
+    }
     setSavingToBrainId(post.id);
     try {
       if (post.status === 'ready') {
@@ -1066,7 +1070,7 @@ const GroupDetailScreen = ({ navigation, route }: Props) => {
       <ConfirmDialog
         visible={removeTarget !== null}
         title="Remove member?"
-        message={`Remove ${removeTarget?.person.name ?? 'this member'} from "${group?.name ?? 'this group'}"? They will lose access and can only come back if you send them a request.`}
+        message={`Remove ${removeTarget?.person.name ?? 'this member'} from "${group?.name ?? 'this group'}"? They will lose access and can only come back if you send them a request. All invite links for this group stop working.`}
         confirmText="Remove"
         destructive
         loading={actionBusy}

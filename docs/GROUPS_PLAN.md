@@ -75,7 +75,7 @@ See [hub/API.md](../hub/API.md).
 
 ### Rules
 
-- **Codes:** 6 digits, valid for 10 minutes, 5 tries, limited per email and per address. The reply never reveals whether an email has an account.
+- **Codes:** 6 digits, valid for 10 minutes, 5 tries, limited per email and per address, and tied to the phone that asked. The reply never reveals whether an email has an account.
 - **Sign-ups are closed at first:** a new account needs a group invite or an email address you've allowed.
 - **Keys:** random, stored hashed, one per phone, and can be revoked.
 - **Membership:** one shared check guards every group route. To someone outside the group, it doesn't exist (404, not 403).

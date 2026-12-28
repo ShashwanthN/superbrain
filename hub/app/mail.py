@@ -68,6 +68,8 @@ class Mailer:
         message["To"] = email
         message.set_content(
             f"Your sign-in code is {code}\n\n"
+            f"Enter it only to sign in to {self.settings.public_url}. If the app shows another "
+            "address, someone is trying to get into your account.\n\n"
             "It works for 10 minutes. If you didn't ask for it, ignore this message.\n"
         )
         context = ssl.create_default_context()

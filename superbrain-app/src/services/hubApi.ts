@@ -316,7 +316,14 @@ export class HubClient {
     let parsed: any = undefined;
     if (rawText) {
       try {
-        parsed = JSON.parse(rawText);
+        // Pictures only ever come from the hub itself, so it can't make the phone
+        // load addresses on the home network.
+        parsed = JSON.parse(rawText, (name, value) =>
+          (name === 'photo_url' || name === 'thumbnail_url') &&
+          !isSafeHubImageUrl(value, this.origin)
+            ? null
+            : value,
+        );
       } catch {
         if (response.ok) {
           throw new HubApiError({
@@ -375,24 +382,34 @@ export class HubClient {
 
   // ── Sign-in ──────────────────────────────────────────────────────────
 
-  public async requestLoginCode(email: string, invite?: string): Promise<void> {
+  /** Returns the request's ID, which verifyLoginCode needs. */
+  public async requestLoginCode(email: string, invite?: string): Promise<string> {
     const body: { email: string; invite?: string } = { email: email.trim() };
     if (invite) body.invite = invite;
-    await this.request<Record<string, never>>('/auth/code', {
+    const reply = await this.request<{ request_id: string }>('/auth/code', {
       method: 'POST',
       auth: false,
       body,
     });
+    return reply.request_id;
   }
 
   public verifyLoginCode(
     email: string,
+    requestId: string,
     code: string,
     deviceName: string,
     invite?: string,
   ): Promise<AuthVerifyResponse> {
-    const body: { email: string; code: string; device_name: string; invite?: string } = {
+    const body: {
+      email: string;
+      request_id: string;
+      code: string;
+      device_name: string;
+      invite?: string;
+    } = {
       email: email.trim(),
+      request_id: requestId,
       code: code.trim(),
       device_name: deviceName,
     };

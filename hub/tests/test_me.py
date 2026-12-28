@@ -74,7 +74,7 @@ def test_devices(hub):
 def test_export(hub):
     me = hub.user(handle="me_here", public=True)
     friend = hub.user(handle="friend", public=True, name="Friend")
-    nuisance = hub.user()
+    nuisance = hub.user(handle="nuisance", public=True)
     group = hub.group(me)
     other = hub.group(friend, me, name="Theirs")
     request = expect(me.post(f"/groups/{group}/requests", {"user_id": friend.id}), 201)

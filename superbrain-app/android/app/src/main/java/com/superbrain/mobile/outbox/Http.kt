@@ -22,6 +22,9 @@ object Http {
         .callTimeout(60, TimeUnit.SECONDS)
         .build()
 
+    /** More than any real reply: 200 posts with the longest summaries. */
+    private const val MAX_BYTES = 16L * 1024 * 1024
+
     class Answer(val reply: Reply, val body: JSONObject?, val dateMillis: Long?)
 
     fun request(method: String, url: String, headers: Map<String, String>, json: JSONObject? = null): Answer {
@@ -40,7 +43,7 @@ object Http {
                 .newCall(builder.build())
             call.execute().use { response ->
                 val text = try {
-                    response.body?.string()
+                    response.body?.takeUnless { it.source().request(MAX_BYTES + 1) }?.string()
                 } catch (e: java.io.IOException) {
                     null
                 }

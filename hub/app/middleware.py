@@ -1,17 +1,21 @@
-"""Outermost wrapper: request size limit, safe default headers and a quiet 500."""
+"""Outermost wrapper: request size and time limits, safe headers and a quiet 500."""
 
+import asyncio
 import logging
 import re
 import traceback
 
 from starlette.datastructures import MutableHeaders
 
-from .errors import error_response
+from .errors import ApiError, error_response, invalid
 from .images import MAX_BYTES
 
 log = logging.getLogger("hub")
 
 SMALL_BODY = 64 * 1024
+# Seconds a whole body may take to arrive.
+SMALL_TIME = 30
+LARGE_TIME = 180
 # Routes that take a file, with room for the multipart wrapping.
 UPLOADS = re.compile(r"/v1/(me|groups/[^/]+)/photo")
 # A job's result also carries a summary of up to 20,000 characters.
@@ -38,27 +42,20 @@ class Guard:
                 headers.setdefault("Referrer-Policy", "no-referrer")
             await send(message)
 
-        limit = SMALL_BODY
-        if UPLOADS.fullmatch(scope["path"]):
-            limit = MAX_BYTES + SMALL_BODY
-        elif RESULTS.fullmatch(scope["path"]):
-            limit = MAX_BYTES + 8 * SMALL_BODY
-        body = await _read(scope, receive, limit)
-        if body is None:
-            response = error_response(422, "invalid", "The request is too large")
+        try:
+            if UPLOADS.fullmatch(scope["path"]):
+                incoming = _limited(scope, receive, MAX_BYTES + SMALL_BODY, LARGE_TIME)
+            elif RESULTS.fullmatch(scope["path"]):
+                incoming = _limited(scope, receive, MAX_BYTES + 8 * SMALL_BODY, LARGE_TIME)
+            else:
+                small = _limited(scope, receive, SMALL_BODY, SMALL_TIME)
+                incoming = _replayed(await _read(small), receive)
+        except ApiError as error:
+            response = error_response(error.status, error.code, error.message)
             return await response(scope, receive, send_with_headers)
 
-        replayed = False
-
-        async def replay():
-            nonlocal replayed
-            if not replayed:
-                replayed = True
-                return {"type": "http.request", "body": body, "more_body": False}
-            return await receive()
-
         try:
-            await self.app(scope, replay, send_with_headers)
+            await self.app(scope, incoming, send_with_headers)
         except Exception as error:
             # Messages can quote values, so log only the type and where it happened.
             where = "".join(traceback.format_tb(error.__traceback__))
@@ -68,19 +65,57 @@ class Guard:
                 await response(scope, receive, send_with_headers)
 
 
-async def _read(scope, receive, limit: int) -> bytes | None:
-    """The whole body, or None as soon as it passes `limit`."""
+def _limited(scope, receive, limit: int, seconds: float):
+    """`receive`, raising ApiError once the body is too large or too slow.
+
+    A large body is handed on as it arrives, not collected here: its route checks who
+    is asking before it reads any of it.
+    """
     for name, value in scope["headers"]:
         if name == b"content-length" and value.isdigit() and int(value) > limit:
-            return None
+            raise invalid("The request is too large")
+    size, done, deadline = 0, False, None
+
+    async def limited():
+        nonlocal size, done, deadline
+        if done:
+            return await receive()
+        clock = asyncio.get_running_loop().time
+        deadline = deadline or clock() + seconds
+        try:
+            async with asyncio.timeout_at(deadline):
+                message = await receive()
+        except TimeoutError:
+            raise invalid("The request took too long to arrive") from None
+        size += len(message.get("body", b""))
+        done = message["type"] != "http.request" or not message.get("more_body")
+        if size > limit:
+            raise invalid("The request is too large")
+        return message
+
+    return limited
+
+
+async def _read(receive) -> bytes:
     body = bytearray()
     while True:
         message = await receive()
         if message["type"] != "http.request":
             break
         body += message.get("body", b"")
-        if len(body) > limit:
-            return None
         if not message.get("more_body"):
             break
     return bytes(body)
+
+
+def _replayed(body: bytes, receive):
+    replayed = False
+
+    async def replay():
+        nonlocal replayed
+        if not replayed:
+            replayed = True
+            return {"type": "http.request", "body": body, "more_body": False}
+        return await receive()
+
+    return replay

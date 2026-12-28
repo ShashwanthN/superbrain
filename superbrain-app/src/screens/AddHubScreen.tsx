@@ -57,6 +57,7 @@ const AddHubScreen = ({ navigation, route }: Props) => {
 
   const codeInputRef = useRef<TextInput>(null);
   const busyRef = useRef(false);
+  const codeRequestId = useRef('');
 
   // If opened from an invite link, check the hub immediately so the user sees its name.
   useEffect(() => {
@@ -117,7 +118,7 @@ const AddHubScreen = ({ navigation, route }: Props) => {
     setSendingCode(true);
     try {
       const client = hubsService.getClient(hubOrigin);
-      await client.requestLoginCode(trimmedEmail, inviteCode);
+      codeRequestId.current = await client.requestLoginCode(trimmedEmail, inviteCode);
       setResendWait(DEFAULT_RESEND_SECONDS);
       setCode('');
       setStep('code');
@@ -164,6 +165,7 @@ const AddHubScreen = ({ navigation, route }: Props) => {
       const client = hubsService.getClient(hubOrigin);
       const result = await client.verifyLoginCode(
         email.trim(),
+        codeRequestId.current,
         code,
         hubsService.getDeviceName(),
         inviteCode,

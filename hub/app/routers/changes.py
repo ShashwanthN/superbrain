@@ -6,7 +6,7 @@ from fastapi import APIRouter, Request
 from pydantic import BaseModel, Field
 from sqlalchemy import func, select
 
-from .. import feed, serialize
+from .. import feed, ratelimit, serialize
 from ..deps import Db, Phone
 from ..models import Block, DeletedPost, Group, JoinRequest, Membership, Post
 from ..security import now
@@ -23,6 +23,7 @@ class ChangesBody(BaseModel):
 @router.post("/changes")
 def changes(body: ChangesBody, request: Request, caller: Phone, db: Db):
     me_id = caller.user.id
+    ratelimit.hit(db, request, "changes", str(caller.device.id))
     feed.sweep(db, Post.group_id.in_(select(Membership.group_id).where(Membership.user_id == me_id)))
     # One snapshot for counters, posts and markers, so the cursors match the posts.
     db.connection(execution_options={"isolation_level": "REPEATABLE READ"})

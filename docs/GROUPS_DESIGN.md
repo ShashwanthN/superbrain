@@ -154,6 +154,8 @@ Thumbnails are copied to the hub, because members can't rely on reaching the sha
 - Links to private or home network addresses are blocked. Otherwise a shared link could make a helper's server open devices on their home network.
 - Groups get the link, title, summary, tags, category and thumbnail. Transcripts, raw analysis and collection names never leave the server. Summaries the user edited are left out, since they may hold private notes.
 - Group membership is checked on every hub request. A server's hub key is its own, can be revoked and does nothing beyond its jobs.
+- A hub can ask your linked server for the summary of any link. If that link is already in your library, it answers at once, so whoever runs the hub could check whether you saved a link they can guess, and read the AI's summary. Text you edited is never sent. Link your server only to hubs you trust; the app says so.
+- A member's server decides the summary of a link they shared too. It can't change where the link leads.
 - Someone hosting your library could technically read it, so the join screen says so.
 
 ## 8. Build order
@@ -217,4 +219,5 @@ An emulator with Android's newest version passed the sharing, offline and undo c
 
 - **2 groups:** read as 2 per save, not 2 per person.
 - **Who runs the hub**, and where it is hosted. Whoever does will hold other people's accounts and shared posts.
+- **Closing the library check** (see [section 7](#7-safety-rules)): the phone could tell your server which links it shared to which hub, and the server would refuse the rest.
 - **Private groups that exist only on one server** are left out of the first version, because they would need a second copy of the whole groups system.

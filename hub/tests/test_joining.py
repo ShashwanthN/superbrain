@@ -104,6 +104,8 @@ def test_removed_people_come_back_only_through_the_owner(hub):
     hub.add(group, target)
     code = hub.invite(member, group)["code"]
     expect(owner.delete(f"/groups/{group}/members/{target.id}"), 204)
+    expect(target.post(f"/invites/{code}/join"), 404, "invite_invalid")
+    code = hub.invite(member, group)["code"]
     expect(target.post(f"/invites/{code}/join"), 403, "removed_from_group")
     expect(ask(member, group, target), 403, "forbidden")
     request = expect(ask(owner, group, target), 201)["id"]
@@ -153,6 +155,22 @@ def test_invites(hub):
     joined = expect(target.post(f"/invites/{invite['code']}/join"), 200)
     assert (joined["id"], joined["member_count"]) == (group, 3)
     assert expect(target.post(f"/invites/{invite['code']}/join"), 200)["member_count"] == 3
+
+
+def test_a_removal_ends_every_invite(hub):
+    owner, member, target = hub.user(), hub.user(), hub.user()
+    group = hub.group(owner, member, target)
+    elsewhere = hub.invite(owner, hub.group(owner))
+    codes = [hub.invite(person, group)["code"] for person in (owner, member, target)]
+    expect(target.delete(f"/groups/{group}/members/{target.id}"), 204)  # leaving ends theirs only
+    seen = [hub.client.get(f"/v1/invites/{code}").status_code for code in codes]
+    assert seen == [200, 200, 404]
+    hub.add(group, target)
+    expect(owner.delete(f"/groups/{group}/members/{target.id}"), 204)
+    for code in codes:
+        # The same person with a new account
+        expect(hub.user().post(f"/invites/{code}/join"), 404, "invite_invalid")
+    expect(target.get(f"/invites/{elsewhere['code']}"), 200)
 
 
 def test_cancelling_invites(hub):

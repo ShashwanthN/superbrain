@@ -2,12 +2,12 @@
 
 import hmac
 import secrets
+import uuid
 from datetime import timedelta
 
 from fastapi import APIRouter, FastAPI, Request, Response
 from pydantic import BaseModel, Field
 from sqlalchemy import delete, select, update
-from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.orm import Session
 
 from .. import ratelimit, serialize, validate
@@ -30,6 +30,7 @@ class CodeBody(BaseModel):
 
 class VerifyBody(BaseModel):
     email: str = Field(max_length=300)
+    request_id: str = Field(max_length=100)
     code: str = Field(max_length=20)
     device_name: str = Field(max_length=300)
     invite: str | None = Field(None, max_length=200)
@@ -54,7 +55,7 @@ def _may_sign_up(db: Session, settings: Settings, email: str, invite: str | None
     )
 
 
-def _send_code(app: FastAPI, email: str, invite: str | None) -> None:
+def _send_code(app: FastAPI, request_id: uuid.UUID, email: str, invite: str | None) -> None:
     """Everything that depends on who is asking happens here, after the reply."""
     settings = app.state.settings
     at = now()
@@ -70,15 +71,8 @@ def _send_code(app: FastAPI, email: str, invite: str | None) -> None:
             if allowed
             else secrets.token_bytes(32)
         )
-        values = {
-            "code_hash": stored,
-            "expires_at": at + CODE_LIFE,
-            "attempts": 0,
-        }
-        db.execute(
-            insert(LoginCode)
-            .values(email=email, **values)
-            .on_conflict_do_update(index_elements=[LoginCode.email], set_=values)
+        db.add(
+            LoginCode(id=request_id, email=email, code_hash=stored, expires_at=at + CODE_LIFE)
         )
         db.commit()
     if allowed:
@@ -88,11 +82,16 @@ def _send_code(app: FastAPI, email: str, invite: str | None) -> None:
 @router.post("/auth/code", status_code=202)
 def ask_for_code(body: CodeBody, request: Request, db: Db):
     email = validate.email(body.email)
-    ratelimit.hit(db, request, "code_address", ratelimit.client_address(request))
-    ratelimit.hit(db, request, "code_email_hour", email)
-    ratelimit.hit(db, request, "code_email_day", email)
-    request.app.state.background.submit(_send_code, request.app, email, body.invite)
-    return {}
+    address = ratelimit.client_address(request)
+    ratelimit.hit(db, request, "code_address", address)
+    ratelimit.hit(db, request, "code_email_hour", f"{email} {address}")
+    ratelimit.hit(db, request, "code_email_day", f"{email} {address}")
+    ratelimit.hit(db, request, "code_everyone_hour", email)
+    ratelimit.hit(db, request, "code_everyone_day", email)
+    # Tries are counted per request, so a stranger can't use up someone else's.
+    request_id = uuid.uuid4()
+    request.app.state.background.submit(_send_code, request.app, request_id, email, body.invite)
+    return {"request_id": str(request_id)}
 
 
 def _wrong_code() -> ApiError:
@@ -106,10 +105,16 @@ def verify(body: VerifyBody, request: Request, db: Db):
     device_name = validate.line(body.device_name, 100, "Device name")
     ratelimit.hit(db, request, "verify_address", ratelimit.client_address(request))
 
+    try:
+        request_id = uuid.UUID(body.request_id)
+    except ValueError:
+        raise _wrong_code() from None
+
     # Counting the try first locks the row, so parallel guesses queue up here.
     stored = db.scalar(
         update(LoginCode)
         .where(
+            LoginCode.id == request_id,
             LoginCode.email == email,
             LoginCode.attempts < MAX_TRIES,
             LoginCode.expires_at > now(),

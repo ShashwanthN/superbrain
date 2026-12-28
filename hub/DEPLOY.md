@@ -12,7 +12,8 @@ for your domain automatically.
 - A machine with Docker Engine and the Compose plugin (`docker compose
   version`). Any small Linux server works. A home machine works if you forward
   ports 80 and 443 on your router to it (and keep its address, or use dynamic
-  DNS); otherwise put it behind a tunnel that carries those ports.
+  DNS); otherwise put it behind a tunnel that carries those ports
+  (see [Behind a tunnel](#behind-a-tunnel)).
 - An email account or SMTP relay that can send mail, with its server name,
   port, security mode, username, password and a sender address. The hub uses
   it to send sign-in codes.
@@ -90,6 +91,27 @@ domain and signs in with the code sent to their address. After that they can
 create a group and invite others by link, or you can add more addresses to
 `ALLOWED_EMAILS`. Setting `SIGNUP=open` lets anyone sign up.
 
+## Behind a tunnel
+
+A tunnel hides visitors' addresses: Caddy sees the tunnel's address for
+everyone. The whole hub then shares one limit of 20 sign-in codes an hour,
+and one person can use it up. If your tunnel adds an `X-Forwarded-For` header
+(HTTP tunnels do, plain TCP ones don't), you can fix that:
+
+1. In `Caddyfile`, add this inside the first `{ }` block, with the address the
+   tunnel connects from:
+
+   ```
+   servers {
+   	trusted_proxies static 192.0.2.10
+   }
+   ```
+
+2. In `compose.yml`, set `TRUSTED_PROXIES: "2"`.
+
+Only do this if nobody can reach Caddy except through the tunnel. Otherwise
+callers could make up their address.
+
 ## Updating
 
 Make a backup first (see below). Then, in the `hub` folder:
@@ -108,12 +130,15 @@ place.
 
 Back up the database, the uploaded images, and `.env` (store `.env` somewhere
 private). Stopping the hub during the backup keeps the database dump and the
-image archive in step:
+image archive in step. The files hold every member's email address, so they go
+outside the repository, readable only by you:
 
 ```sh
+umask 077
+mkdir -p ~/hub-backups
 docker compose stop hub
-docker compose exec -T db sh -c 'pg_dump -U "$POSTGRES_USER" "$POSTGRES_DB"' > hub-db-$(date +%F).sql
-docker compose run --rm --no-deps -T hub tar czf - -C /data/images . > hub-images-$(date +%F).tar.gz
+docker compose exec -T db sh -c 'pg_dump -U "$POSTGRES_USER" "$POSTGRES_DB"' > ~/hub-backups/hub-db-$(date +%F).sql
+docker compose run --rm --no-deps -T hub tar czf - -C /data/images . > ~/hub-backups/hub-images-$(date +%F).tar.gz
 docker compose start hub
 ```
 
@@ -125,8 +150,8 @@ install with the same `.env` and code:
 ```sh
 docker compose stop hub
 docker compose exec -T db sh -c 'psql -U "$POSTGRES_USER" -d "$POSTGRES_DB" -c "DROP SCHEMA public CASCADE; CREATE SCHEMA public;"'
-docker compose exec -T db sh -c 'psql -U "$POSTGRES_USER" -d "$POSTGRES_DB" -v ON_ERROR_STOP=1' < hub-db-YYYY-MM-DD.sql
-docker compose run --rm --no-deps -T hub tar xzf - -C /data/images < hub-images-YYYY-MM-DD.tar.gz
+docker compose exec -T db sh -c 'psql -U "$POSTGRES_USER" -d "$POSTGRES_DB" -v ON_ERROR_STOP=1' < ~/hub-backups/hub-db-YYYY-MM-DD.sql
+docker compose run --rm --no-deps -T hub tar xzf - -C /data/images < ~/hub-backups/hub-images-YYYY-MM-DD.tar.gz
 docker compose start hub
 ```
 
