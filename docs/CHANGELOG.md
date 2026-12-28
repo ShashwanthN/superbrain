@@ -12,6 +12,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **CLI status Command**: Run 'superbrain-server status' (or 'update') to show server QR code and URLs instantly and safely without crashing on startup port conflicts.
 - **Mobile Retry Queue Screen**: A dedicated screen in Settings to see failed analyses, allowing you to directly delete stuck processing items using a new 'DELETE /queue/{shortcode}' endpoint.
 
+- **Analyze Without Waiting**: `/analyze` accepts `"wait": false` to queue a link and answer at once.
+
 ### Security
 - **Access Token Leak**: `/connect-info` no longer returns the access token in any environment.
 - **Private Address Links**: Links, redirects and thumbnails that lead to private or local network addresses are refused. Page downloads ignore proxy environment variables.
@@ -20,6 +22,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **Lost Saves (server)**: Links sent while the server is busy stay queued, scheduled retries are kept, and failed queue items are tried up to 3 times.
 - **Lost Saves (app)**: Shared links are stored first and resent until the server confirms it has them. Links the server gave up on now show as failed instead of analyzing forever.
 - **Web Page IDs**: The app and server now give web pages the same ID, so they show up in collections. Existing collections are repaired after a sync.
+- **Re-analysis**: A failed re-analysis no longer loses the post. The old version stays until the new one is saved.
+- **Several Server Processes**: Only one process runs the queue, and another takes over if it dies. Processes no longer take over each other's analyses.
+- **Access Token Reset**: A reset now applies to every server process at once.
+- **Stopping an Analysis**: Deleting a post or its queue entry stops the analysis whichever process runs it. An analysis also stops with its server and is redone at the next start.
 - **UI Performance**: Resolved 15-20s navigation freezes when navigating to Settings or Library screens by returning cached data instantly and pushing blocking calls to the background.
 - **UI Fix**: Fixed a visual bug where the 'Analyzing...' placeholder cards on the Home Screen were erroneously deleted from the feed after using the Share Intent.
 - **Visual Polish**: Converted remaining text emojis (brain, heart) in app screens to native Ionicons.

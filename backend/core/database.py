@@ -11,6 +11,8 @@ import os
 from pathlib import Path
 from datetime import datetime
 
+from core.process_lock import ProcessLock, claim_is_alive, lock_dir, new_claim
+
 # Database file path can be overridden for Docker deployments
 DB_PATH = Path(os.getenv("DATABASE_PATH", str(Path(__file__).resolve().parent.parent / 'superbrain.db')))
 
@@ -21,16 +23,21 @@ class Database:
     def __init__(self):
         self.db_path = DB_PATH
         self._conn = None
+        # Set in an analysis process: it may only write while it holds this claim
+        self.claim = None
         self._connect()
 
     def _connect(self):
         try:
-            self._conn = sqlite3.connect(str(self.db_path), check_same_thread=False)
-            self._conn.row_factory = sqlite3.Row
-            # WAL mode for better concurrent read performance
-            self._conn.execute("PRAGMA journal_mode=WAL")
-            self._conn.execute("PRAGMA foreign_keys=ON")
-            self._create_tables()
+            self._locks = lock_dir(self.db_path)
+            # Server processes start together; one at a time creates or migrates
+            with ProcessLock(self._locks / "schema.lock"):
+                self._conn = sqlite3.connect(str(self.db_path), check_same_thread=False, timeout=30)
+                self._conn.row_factory = sqlite3.Row
+                # WAL mode for better concurrent read performance
+                self._conn.execute("PRAGMA journal_mode=WAL")
+                self._conn.execute("PRAGMA foreign_keys=ON")
+                self._create_tables()
             print(f"[OK] Connected to SQLite database: {self.db_path}")
         except Exception as e:
             print(f"[WARNING] SQLite connection failed: {e}")
@@ -95,6 +102,8 @@ class Database:
             ("attempts",     "INTEGER DEFAULT 0"),
             ("reason",       "TEXT"),
             ("content_type", "TEXT"),
+            ("claim",        "TEXT"),                # who is analysing it
+            ("force",        "INTEGER DEFAULT 0"),   # redo a cached post
         ]:
             try:
                 self._conn.execute(
@@ -220,7 +229,11 @@ class Database:
     def save_analysis(self, shortcode, url, username, title, summary, tags, music, category,
                       visual_analysis="", audio_transcription="", text_analysis="",
                       likes=0, post_date=None, content_type="instagram", thumbnail=""):
-        """Insert or update an analysis record. Returns True on success."""
+        """Insert or update an analysis record. Returns True on success.
+
+        With self.claim set, nothing is saved once the claim is lost (the post
+        was deleted or the link handed to another process).
+        """
         if not self.is_connected():
             print("[WARNING] Database not connected. Analysis not saved.")
             return False
@@ -229,16 +242,19 @@ class Database:
             now = datetime.utcnow().isoformat()
             tags_json = json.dumps(tags if isinstance(tags, list) else tags.split())
 
-            self._conn.execute("""
+            written = self._conn.execute("""
                 INSERT INTO analyses
                     (shortcode, url, username, content_type, analyzed_at, updated_at, post_date, likes,
                      thumbnail, title, summary, tags, music, category,
                      visual_analysis, audio_transcription, text_analysis)
-                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                SELECT ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?
+                WHERE ? IS NULL OR EXISTS
+                    (SELECT 1 FROM processing_queue WHERE shortcode = ? AND claim = ?)
                 ON CONFLICT(shortcode) DO UPDATE SET
                     url                 = excluded.url,
                     username            = excluded.username,
                     content_type        = excluded.content_type,
+                    analyzed_at         = excluded.analyzed_at,
                     updated_at          = excluded.updated_at,
                     post_date           = excluded.post_date,
                     likes               = excluded.likes,
@@ -253,8 +269,18 @@ class Database:
                     text_analysis       = excluded.text_analysis
             """, (shortcode, url, username, content_type, now, now, post_date, likes,
                   thumbnail, title, summary, tags_json, music, category,
-                  visual_analysis, audio_transcription, text_analysis))
+                  visual_analysis, audio_transcription, text_analysis,
+                  self.claim, shortcode, self.claim)).rowcount
+            if written and self.claim:
+                # The redo is done, even if this process stops before the row is removed
+                self._conn.execute(
+                    "UPDATE processing_queue SET force = 0 WHERE shortcode = ? AND claim = ?",
+                    (shortcode, self.claim)
+                )
             self._conn.commit()
+            if not written:
+                print(f"[WARNING]  Analysis was cancelled, not saved ({shortcode})")
+                return False
             print(f"[OK] Analysis saved to database ({shortcode})")
             return True
         except Exception as e:
@@ -463,14 +489,16 @@ class Database:
     # ==================== RETRY QUEUE ====================
 
     def queue_for_retry(self, shortcode: str, url: str, content_type: str,
-                        reason: str, retry_hours: float = 24.0) -> bool:
+                        reason: str, retry_hours: float = 24.0, claim: str = None) -> bool:
         """
         Schedule an item to be retried after `retry_hours` from now.
         Sets status='retry' and populates retry_after, reason, content_type.
+        With a claim (or self.claim), does nothing once that claim is lost.
         Returns True on success.
         """
         if not self.is_connected():
             return False
+        claim = claim or self.claim
         try:
             from datetime import timezone, timedelta
             now      = datetime.utcnow()
@@ -485,11 +513,13 @@ class Database:
             row = cur.fetchone()
             attempts = (row["attempts"] or 0) + 1 if row else 1
 
-            self._conn.execute("""
+            written = self._conn.execute("""
                 INSERT INTO processing_queue
                     (shortcode, url, content_type, status, position,
                      added_at, updated_at, retry_after, attempts, reason)
-                VALUES (?, ?, ?, 'retry', 0, ?, ?, ?, ?, ?)
+                SELECT ?, ?, ?, 'retry', 0, ?, ?, ?, ?, ?
+                WHERE ? IS NULL OR EXISTS
+                    (SELECT 1 FROM processing_queue WHERE shortcode = ? AND claim = ?)
                 ON CONFLICT(shortcode) DO UPDATE SET
                     url          = excluded.url,
                     content_type = excluded.content_type,
@@ -499,8 +529,10 @@ class Database:
                     attempts     = excluded.attempts,
                     reason       = excluded.reason
             """, (shortcode, url, content_type, now_str, now_str,
-                  retry_at, attempts, reason))
+                  retry_at, attempts, reason, claim, shortcode, claim)).rowcount
             self._conn.commit()
+            if not written:
+                return False
             print(f"⏰ Queued for retry in {retry_hours:.0f}h: {shortcode} ({reason})")
             return True
         except Exception as e:
@@ -555,7 +587,7 @@ class Database:
 
     # ==================== QUEUE MANAGEMENT ====================
 
-    def add_to_queue(self, shortcode, url):
+    def add_to_queue(self, shortcode, url, force=False):
         """Add item to processing queue. Returns queue position (1-based), or -1 on error."""
         if not self.is_connected():
             return -1
@@ -567,29 +599,32 @@ class Database:
             existing = cur.fetchone()
             if existing:
                 if existing["status"] == "queued":
+                    if force:
+                        self.require_reanalysis(shortcode)
                     return existing["position"]
                 if existing["status"] == "processing":
                     return 0
 
-            cur.execute(
-                "SELECT MAX(position) FROM processing_queue WHERE status = 'queued'"
-            )
-            row = cur.fetchone()
-            position = (row[0] + 1) if row[0] is not None else 1
-
             now = datetime.utcnow().isoformat()
             written = self._conn.execute("""
-                INSERT INTO processing_queue (shortcode, url, status, position, added_at, updated_at)
-                VALUES (?, ?, 'queued', ?, ?, ?)
+                INSERT INTO processing_queue
+                    (shortcode, url, status, position, added_at, updated_at, force)
+                VALUES (?, ?, 'queued',
+                    (SELECT COALESCE(MAX(position), 0) + 1 FROM processing_queue WHERE status = 'queued'),
+                    ?, ?, ?)
                 ON CONFLICT(shortcode) DO UPDATE SET
                     url        = excluded.url,
                     status     = 'queued',
                     position   = excluded.position,
-                    updated_at = excluded.updated_at
+                    updated_at = excluded.updated_at,
+                    claim      = NULL,
+                    force      = MAX(processing_queue.force, excluded.force)
                 WHERE processing_queue.status != 'processing'
-            """, (shortcode, url, position, now, now)).rowcount
+            """, (shortcode, url, now, now, int(force))).rowcount
             self._conn.commit()
-            return position if written else 0
+            if not written:
+                return 0
+            return self.get_queue_item(shortcode)["position"]
         except Exception as e:
             print(f"[WARNING]  Error adding to queue: {e}")
             return -1
@@ -626,34 +661,60 @@ class Database:
             print(f"[WARNING]  Error getting processing items: {e}")
             return []
 
-    def mark_processing(self, shortcode, url, max_concurrent=1):
+    def require_reanalysis(self, shortcode):
+        """Make a waiting item redo the analysis even though a result is cached."""
+        self._conn.execute(
+            "UPDATE processing_queue SET force = 1 WHERE shortcode = ? AND status != 'processing'",
+            (shortcode,)
+        )
+        self._conn.commit()
+
+    def mark_processing(self, shortcode, url, max_concurrent=1, force=False, queued_only=False):
         """
         Atomically claim a processing slot for `shortcode`, creating the row if
-        it was never queued. Returns False if all slots are taken (including
-        when this shortcode already holds one).
+        it was never queued (unless `queued_only`). Returns the claim string, or
+        None if all slots are taken (including when this shortcode already holds
+        one).
         """
         if not self.is_connected():
-            return False
+            return None
         try:
             now = datetime.utcnow().isoformat()
+            claim = new_claim(self._locks)
             # A single statement, so the capacity check and the claim can't be
-            # split by another thread.
+            # split by another thread or process.
             claimed = self._conn.execute("""
                 INSERT INTO processing_queue
-                    (shortcode, url, status, position, added_at, started_at, updated_at)
-                SELECT ?, ?, 'processing', 0, ?, ?, ?
+                    (shortcode, url, status, position, added_at, started_at, updated_at, claim, force)
+                SELECT ?, ?, 'processing', 0, ?, ?, ?, ?, ?
                 WHERE (SELECT COUNT(*) FROM processing_queue WHERE status = 'processing') < ?
+                  AND (NOT ? OR EXISTS
+                      (SELECT 1 FROM processing_queue WHERE shortcode = ? AND status = 'queued'))
                 ON CONFLICT(shortcode) DO UPDATE SET
                     status     = 'processing',
                     started_at = excluded.started_at,
-                    updated_at = excluded.updated_at
+                    updated_at = excluded.updated_at,
+                    claim      = excluded.claim,
+                    force      = MAX(processing_queue.force, excluded.force)
                 WHERE processing_queue.status != 'processing'
-            """, (shortcode, url, now, now, now, max_concurrent)).rowcount
+            """, (shortcode, url, now, now, now, claim, int(force), max_concurrent,
+                  int(queued_only), shortcode)).rowcount
             self._conn.commit()
-            return claimed > 0
+            return claim if claimed > 0 else None
         except Exception as e:
             print(f"[WARNING]  Error marking as processing: {e}")
-            return False
+            return None
+
+    def holds_claim(self, shortcode, claim):
+        """False once the row is gone or claimed afresh."""
+        try:
+            return self._conn.execute(
+                "SELECT 1 FROM processing_queue WHERE shortcode = ? AND claim = ?",
+                (shortcode, claim)
+            ).fetchone() is not None
+        except Exception as e:
+            print(f"[WARNING]  Error checking claim: {e}")
+            return True  # don't stop an analysis over a passing database error
 
     def get_queue_item(self, shortcode):
         """Return the queue row for `shortcode` (any status), or None."""
@@ -668,13 +729,17 @@ class Database:
             print(f"[WARNING]  Error getting queue item: {e}")
             return None
 
-    def remove_from_queue(self, shortcode):
-        """Remove an item from the queue and compact positions."""
+    def remove_from_queue(self, shortcode, claim=None):
+        """Remove an item from the queue and compact positions.
+
+        With a claim, only the row that claim still holds is removed.
+        """
         if not self.is_connected():
             return False
         try:
             self._conn.execute(
-                "DELETE FROM processing_queue WHERE shortcode = ?", (shortcode,)
+                "DELETE FROM processing_queue WHERE shortcode = ? AND (? IS NULL OR claim = ?)",
+                (shortcode, claim, claim)
             )
             self._conn.commit()
 
@@ -696,7 +761,8 @@ class Database:
 
     def recover_interrupted_items(self):
         """
-        Move items stuck in 'processing' back to 'queued' (e.g. after a crash).
+        Move items stuck in 'processing' back to 'queued' when the process that
+        claimed them is gone (e.g. after a crash).
         Returns the number of items recovered.
         """
         if not self.is_connected():
@@ -704,13 +770,19 @@ class Database:
         try:
             now = datetime.utcnow().isoformat()
             cur = self._conn.cursor()
-            cur.execute("""
-                UPDATE processing_queue
-                SET status = 'queued', updated_at = ?
-                WHERE status = 'processing'
-            """, (now,))
-            count = cur.rowcount
+            cur.execute("SELECT shortcode, claim FROM processing_queue WHERE status = 'processing'")
+            count = 0
+            for row in cur.fetchall():
+                if claim_is_alive(self._locks, row["claim"]):
+                    continue
+                count += self._conn.execute("""
+                    UPDATE processing_queue
+                    SET status = 'queued', claim = NULL, updated_at = ?
+                    WHERE shortcode = ? AND status = 'processing' AND claim IS ?
+                """, (now, row["shortcode"], row["claim"])).rowcount
             self._conn.commit()
+            if not count:
+                return 0
 
             cur.execute(
                 "SELECT shortcode FROM processing_queue "
@@ -723,8 +795,7 @@ class Database:
                 )
             self._conn.commit()
 
-            if count > 0:
-                print(f"[RECOVERED] Recovered {count} interrupted items")
+            print(f"[RECOVERED] Recovered {count} interrupted items")
             return count
         except Exception as e:
             print(f"[WARNING]  Error recovering items: {e}")
@@ -754,21 +825,6 @@ class Database:
             return cur.rowcount > 0
         except Exception as e:
             print(f"[WARNING]  Error soft-deleting post: {e}")
-            return False
-
-    def hard_delete_post(self, shortcode):
-        """Permanently remove a post row — used for force re-analysis. Returns True if deleted."""
-        if not self.is_connected():
-            return False
-        try:
-            cur = self._conn.execute(
-                "DELETE FROM analyses WHERE shortcode = ?",
-                (shortcode,)
-            )
-            self._conn.commit()
-            return cur.rowcount > 0
-        except Exception as e:
-            print(f"[WARNING]  Error hard-deleting post: {e}")
             return False
 
     def restore_post(self, shortcode):

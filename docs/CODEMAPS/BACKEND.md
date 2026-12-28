@@ -106,7 +106,9 @@ POST /reset/api-token
 ```
 POST /analyze
   - Analyze content from URL
-  - Query: { url: string, force?: boolean }
+  - Body: { url: string, force?: boolean, wait?: boolean }
+  - force keeps the old result until the new one is saved
+  - wait: false queues the link and answers at once (202, or 200 if cached)
   - Auth: X-API-Key header or sync code
   - Returns: { success, cached, data, processing_time }
   - Status codes: 200 (success), 202 (queued for retry), 400 (error), 409 (already processing), 503 (queued)

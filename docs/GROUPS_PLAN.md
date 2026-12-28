@@ -44,11 +44,11 @@ The exact hub contract is in [hub/API.md](../hub/API.md).
 
 1. **Phone test** of the four checks in [section 9 of the design](GROUPS_DESIGN.md#still-to-test-on-a-phone).
 2. **Share sheet trial.** A throwaway build with three made-up groups, tried on two or three real phones. It answers how many groups show and how soon, before stage E depends on it.
-3. **Fix the server when it runs several processes:**
+3. **Fix the server when it runs several processes** (done):
    - A process that starts or restarts takes over analyses that others are still running, so they run twice. Confirmed by a test. Only requeue work whose process is really gone.
    - Each process runs its own queue worker. Let one hold the job at a time; stage D needs the same for the hub connection.
    - Resetting the access token changes it in one process only, so the old token keeps working in the others.
-4. **Keep the old version of a post** until its re-analysis succeeds (#8 in the design).
+4. **Keep the old version of a post** until its re-analysis succeeds (#8 in the design). Done.
 
 **Done when:** the phone checks pass, and a test with two server processes shows each link analysed once.
 

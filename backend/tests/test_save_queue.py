@@ -144,6 +144,8 @@ def test_direct_analysis_holds_a_row_and_releases_it(client, db, monkeypatch):
 
 def test_crashed_direct_analysis_is_recoverable(db):
     assert db.mark_processing(CODE, URL)
+    db._conn.execute("UPDATE processing_queue SET claim = 'gone:1'")
+    db._conn.commit()
 
     assert db.recover_interrupted_items() == 1
     assert [i["shortcode"] for i in db.get_queue()] == [CODE]
@@ -420,3 +422,199 @@ def test_analysis_status_not_found_is_authoritative(client, db):
         "status": "not_found", "shortcode": CODE, "authoritative": True}
     db.mark_processing(CODE, URL)
     assert client.get(f"/analysis-status/{CODE}", headers=headers).json()["status"] == "processing"
+
+
+# ── Re-analysis keeps the old version until the new one is saved ───────────
+
+def age(db, shortcode=CODE):
+    db._conn.execute("UPDATE analyses SET analyzed_at = '2020-01-01', updated_at = '2020-01-01' "
+                     "WHERE shortcode = ?", (shortcode,))
+    db._conn.commit()
+
+
+def redo(monkeypatch, returncodes=(0,)):
+    """Fake main.py that saves under its claim when it succeeds."""
+    codes = list(returncodes)
+    launches = []
+
+    def run():
+        env = launches[-1][1]["env"]
+        assert env["SUPERBRAIN_FORCE"] == "1"
+        code = codes.pop(0)
+        if code == 0:
+            child = database_module.Database()
+            child.claim = env["SUPERBRAIN_CLAIM"]
+            child.save_analysis(CODE, URL, "user", "New", "Summary", [], "", "other")
+            child.close()
+        api.subprocess.Popen.returncode_for_run = code
+
+    fake_analysis(monkeypatch, on_run=run)
+    fake = api.subprocess.Popen
+
+    class Redo(fake):
+        def __init__(self, args, **kwargs):
+            super().__init__(args, **kwargs)
+            launches.append((args, kwargs))
+
+        def wait(self, timeout=None):
+            finished = self.returncode is not None
+            super().wait(timeout)
+            if not finished:
+                self.returncode = Redo.returncode_for_run
+            return self.returncode
+
+    monkeypatch.setattr(api.subprocess, "Popen", Redo)
+    return launches
+
+
+def analysis_status(client):
+    return client.get(f"/analysis-status/{CODE}", headers={"X-API-Key": api.API_TOKEN}).json()
+
+
+def test_failed_redo_keeps_the_old_version(client, db, monkeypatch):
+    save(db)
+    redo(monkeypatch, returncodes=[1])
+
+    response = post(client, force=True)
+
+    assert response.status_code == 400
+    assert db.check_cache(CODE)["title"] == "Title"
+    assert status(db) is None
+    assert analysis_status(client)["status"] == "complete"
+
+
+def test_redo_that_saves_nothing_is_not_reported_as_new(client, db, monkeypatch):
+    save(db)
+    fake_analysis(monkeypatch)
+
+    async def no_sleep(_):
+        pass
+
+    monkeypatch.setattr(api.asyncio, "sleep", no_sleep)
+
+    assert post(client, force=True).status_code == 500
+    assert db.check_cache(CODE)["title"] == "Title"
+
+
+def test_successful_redo_replaces_the_record_and_syncs(client, db, monkeypatch):
+    save(db)
+    age(db)
+    db.upsert_collection("c", "Mine", "folder", [CODE])
+    redo(monkeypatch)
+
+    response = post(client, force=True)
+
+    assert response.json()["data"]["title"] == "New"
+    record = db.check_cache(CODE)
+    assert record["analyzed_at"] > "2021" and record["analyzed_at"] == record["updated_at"]
+    assert [p["title"] for p in db.get_posts_since("2021")] == ["New"]
+    assert db.get_collection("c")["post_ids"] == [CODE]
+
+
+def test_queued_redo_survives_failure_retry_and_crash(client, db, monkeypatch):
+    save(db)
+    assert db.mark_processing(OTHER, OTHER_URL)
+
+    assert post(client, force=True).status_code == 503
+    assert analysis_status(client)["status"] == "queued"
+    assert client.get(f"/cache/{CODE}", headers={"X-API-Key": api.API_TOKEN}).json()[
+        "data"]["title"] == "Title"
+    db.remove_from_queue(OTHER)
+    launches = redo(monkeypatch, returncodes=[1, 0])
+
+    api.process_next_queue_item(db)
+    assert status(db) == "retry"
+    assert analysis_status(client)["status"] == "retry"
+
+    db.add_to_queue(CODE, URL)  # the retry drain
+    db.mark_processing(CODE, URL)
+    db._conn.execute("UPDATE processing_queue SET claim = 'gone:1'")  # crash
+    db._conn.commit()
+    assert analysis_status(client)["status"] == "processing"
+    assert db.recover_interrupted_items() == 1
+
+    api.process_next_queue_item(db)
+
+    assert len(launches) == 2
+    assert status(db) is None
+    assert db.check_cache(CODE)["title"] == "New"
+    assert analysis_status(client)["status"] == "complete"
+
+
+def test_redo_dropped_after_final_failure_keeps_the_old_version(db, monkeypatch):
+    save(db)
+    redo(monkeypatch, returncodes=[1, 1, 1])
+    db.add_to_queue(CODE, URL, True)
+
+    for _ in range(3):
+        api.process_next_queue_item(db)
+        db.add_to_queue(CODE, URL) if status(db) else None
+
+    assert status(db) is None
+    assert db.check_cache(CODE)["title"] == "Title"
+
+
+# ── wait: false ────────────────────────────────────────────────────────────
+
+def test_no_wait_queues_and_answers_at_once(client, db):
+    response = post(client, wait=False)  # the fixture fails any launch
+
+    assert response.status_code == 202
+    assert status(db) == "queued"
+    assert_save_headers(response, "queued")
+
+
+def test_no_wait_reports_the_state_it_finds(client, db):
+    db.mark_processing(CODE, URL)
+    assert_save_headers(post(client, wait=False), "processing")
+
+    db.queue_for_retry(CODE, URL, "instagram", "quota")
+    response = post(client, wait=False)
+
+    assert response.status_code == 202
+    assert_save_headers(response, "retry")
+    assert status(db) == "retry"
+
+
+def test_no_wait_returns_a_cached_result(client, db):
+    save(db)
+
+    response = post(client, wait=False)
+
+    assert response.status_code == 200
+    assert response.json()["data"]["title"] == "Title"
+    assert_save_headers(response, "complete")
+
+
+def test_no_wait_redo_of_a_retry_item(client, db):
+    save(db)
+    db.queue_for_retry(CODE, URL, "instagram", "quota")
+
+    response = post(client, wait=False, force=True)
+
+    assert_save_headers(response, "retry")
+    assert db.get_queue_item(CODE)["force"] == 1
+
+
+# ── Deleting while another process analyses ────────────────────────────────
+
+def test_cancelled_analysis_cannot_write(db):
+    claim = db.mark_processing(CODE, URL)
+    child = database_module.Database()
+    child.claim = claim
+    db.remove_from_queue(CODE)
+
+    assert not child.save_analysis(CODE, URL, "user", "Title", "S", [], "", "other")
+    assert not child.queue_for_retry(CODE, URL, "instagram", "quota")
+    assert db.check_cache(CODE) is None and status(db) is None
+
+    db.mark_processing(CODE, URL)  # shared again: the old run stays cancelled
+    assert not child.save_analysis(CODE, URL, "user", "Title", "S", [], "", "other")
+    db.remove_from_queue(CODE, claim)
+    assert status(db) == "processing"
+    child.close()
+
+
+def test_worker_does_not_recreate_a_row_deleted_before_the_claim(db):
+    assert not db.mark_processing(CODE, URL, queued_only=True)
+    assert status(db) is None

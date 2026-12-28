@@ -16,6 +16,7 @@ __pycache__
 superbrain.db
 superbrain.db-shm
 superbrain.db-wal
+superbrain-locks
 token.txt
 .setup_done
 .env

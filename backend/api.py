@@ -7,7 +7,7 @@ With request queuing, live progress logging, and API key authentication
 
 from fastapi import FastAPI, HTTPException, Query, Header, Depends, Request, UploadFile, File, Body
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.responses import FileResponse, Response, StreamingResponse
+from fastapi.responses import FileResponse, JSONResponse, Response, StreamingResponse
 from pydantic import BaseModel, HttpUrl
 from typing import Optional, List, Dict, Any
 import subprocess
@@ -24,10 +24,13 @@ import string
 import tempfile
 import threading
 import time
+from contextlib import contextmanager
 from pathlib import Path
 
 # Import database module
-from core.database import get_db
+from core.database import DB_PATH, get_db
+from core.process_lock import ProcessLock, lock_dir
+from core.token_file import read_token, write_token
 from core.link_checker import validate_link
 from core.url_guard import safe_get
 
@@ -56,19 +59,21 @@ TOKEN_FILE = Path(os.getenv("TOKEN_FILE", str(Path(__file__).parent / "token.txt
 
 def load_or_create_api_token():
     """Load existing API token or create one if missing."""
-    if TOKEN_FILE.exists():
-        content = TOKEN_FILE.read_text(encoding="utf-8", errors="ignore").strip()
-        if content and is_valid_api_token_format(content):
-            logger.info("=" * 80)
-            logger.info(f"🔐 API Token: {content}")
-            logger.info("=" * 80)
-            return content
+    # Processes starting together must agree on one token
+    with ProcessLock(lock_dir(DB_PATH) / "token.lock"):
+        if TOKEN_FILE.exists():
+            content = TOKEN_FILE.read_text(encoding="utf-8", errors="ignore").strip()
+            if content and is_valid_api_token_format(content):
+                logger.info("=" * 80)
+                logger.info(f"🔐 API Token: {content}")
+                logger.info("=" * 80)
+                return content
 
-        if content:
-            logger.warning("Existing token format is legacy/invalid. Regenerating 8-character Access Token.")
+            if content:
+                logger.warning("Existing token format is legacy/invalid. Regenerating 8-character Access Token.")
 
-    token = generate_api_token()
-    TOKEN_FILE.write_text(token)
+        token = generate_api_token()
+        write_token(TOKEN_FILE, token)
 
     logger.info("=" * 80)
     logger.info(f"🔐 API Token (NEW): {token}")
@@ -77,13 +82,20 @@ def load_or_create_api_token():
 
 API_TOKEN = load_or_create_api_token()
 
+
+def current_token() -> str:
+    """The token as of now: another process may have reset it."""
+    global API_TOKEN
+    API_TOKEN = read_token(TOKEN_FILE) or API_TOKEN
+    return API_TOKEN
+
 async def verify_token(request: Request, x_api_key: str = Header(None, description="Access Token for authentication")):
     """
     Verify authentication using Access Token.
     Can be passed in X-API-Key header or token query parameter.
     """
     actual_token = x_api_key or request.query_params.get("token")
-    if actual_token != API_TOKEN:
+    if not secrets.compare_digest((actual_token or "").encode(), current_token().encode()):
         logger.warning("Invalid Access Token attempt from IP: %s", request.client.host if hasattr(request, 'client') and request.client else 'unknown')
         raise HTTPException(
             status_code=401,
@@ -183,18 +195,66 @@ if db.is_connected():
 
 MAX_ATTEMPTS = 3  # total tries for a queued item before it is dropped
 
+_leader_lock = ProcessLock(lock_dir(db.db_path) / "leader.lock")
 
-def _reschedule_or_drop(db, shortcode: str, url: str):
+
+def is_leader() -> bool:
+    """
+    True in exactly one server process, which does the work that must not be
+    doubled. Another one takes over when it dies.
+    """
+    return _leader_lock.acquire()
+
+
+def _analysis_env(claim: str, force) -> dict:
+    return {**os.environ, 'PYTHONIOENCODING': 'utf-8',
+            'SUPERBRAIN_CLAIM': claim, 'SUPERBRAIN_FORCE': '1' if force else ''}
+
+
+@contextmanager
+def _stopped_if_cancelled(db, shortcode: str, claim: str, process):
+    """Stop the analysis if any process deletes the post or its queue row."""
+    done = threading.Event()
+
+    def watch():
+        while not done.wait(1):
+            if not db.holds_claim(shortcode, claim):
+                logger.info(f"🛑 [{shortcode}] Stopping cancelled analysis")
+                process.terminate()
+                if not done.wait(5):
+                    process.kill()
+                return
+
+    threading.Thread(target=watch, daemon=True).start()
+    try:
+        yield
+    finally:
+        done.set()
+        # Held open while the analysis runs, see core/parent_watch.py
+        if getattr(process, 'stdin', None):
+            process.stdin.close()
+
+
+def _unregister(shortcode: str, process) -> bool:
+    """False if delete_post already took this process out."""
+    with _active_processes_lock:
+        if _active_processes.get(shortcode) is not process:
+            return False
+        del _active_processes[shortcode]
+        return True
+
+
+def _reschedule_or_drop(db, shortcode: str, url: str, claim: str):
     """A queued item failed: retry it in an hour, up to MAX_ATTEMPTS tries."""
     item = db.get_queue_item(shortcode)
-    if not item or item['status'] != 'processing':
+    if not item or item['status'] != 'processing' or item['claim'] != claim:
         return  # deleted, or already rescheduled
     if (item['attempts'] or 0) + 1 < MAX_ATTEMPTS:
         content_type = item['content_type'] or validate_link(url)['content_type']
-        db.queue_for_retry(shortcode, url, content_type, 'analysis_failed', retry_hours=1)
+        db.queue_for_retry(shortcode, url, content_type, 'analysis_failed', retry_hours=1, claim=claim)
     else:
         logger.error(f"❌ [{shortcode}] Giving up after {MAX_ATTEMPTS} attempts")
-        db.remove_from_queue(shortcode)
+        db.remove_from_queue(shortcode, claim)
 
 
 def process_next_queue_item(db):
@@ -206,8 +266,10 @@ def process_next_queue_item(db):
     shortcode = item['shortcode']
     url = item['url']
 
-    if not db.mark_processing(shortcode, url, max_concurrent):
+    claim = db.mark_processing(shortcode, url, max_concurrent, queued_only=True)
+    if not claim:
         return
+    force = (db.get_queue_item(shortcode) or {}).get('force')
 
     logger.info(f"📋 Queue alert: Processing next in queue")
     logger.info(f"📊 Queue status: {len(queue) - 1} remaining after this | Starting: {shortcode}")
@@ -221,9 +283,10 @@ def process_next_queue_item(db):
             process = subprocess.Popen(
                 [sys.executable, "main.py", url],
                 cwd=Path(__file__).parent,
+                stdin=subprocess.PIPE,
                 stdout=subprocess.DEVNULL,
                 stderr=err,
-                env={**os.environ, 'PYTHONIOENCODING': 'utf-8'},
+                env=_analysis_env(claim, force),
             )
 
             # Register so delete_post can kill it
@@ -231,53 +294,64 @@ def process_next_queue_item(db):
                 _active_processes[shortcode] = process
 
             # Wait for completion
-            try:
-                process.wait(timeout=600)
-            except subprocess.TimeoutExpired:
-                logger.error(f"❌ [{shortcode}] Process timed out after 10 minutes. Killing...")
-                process.kill()
-                process.wait()
+            with _stopped_if_cancelled(db, shortcode, claim, process):
+                try:
+                    process.wait(timeout=600)
+                except subprocess.TimeoutExpired:
+                    logger.error(f"❌ [{shortcode}] Process timed out after 10 minutes. Killing...")
+                    process.kill()
+                    process.wait()
 
             # delete_post takes the entry out before killing the process
-            with _active_processes_lock:
-                deleted = _active_processes.pop(shortcode, None) is None
+            deleted = not _unregister(shortcode, process)
 
             err.seek(max(0, err.seek(0, os.SEEK_END) - 1000))
             stderr_tail = err.read().decode('utf-8', errors='replace').strip()
 
         row = db.get_queue_item(shortcode)
-        if deleted or row is None:
+        if deleted or row is None or row['claim'] != claim:
             logger.info(f"🛑 [{shortcode}] Analysis stopped (post was deleted)")
-        elif process.returncode == 0 and db.check_cache(shortcode):
+        elif process.returncode == 0 and db.check_cache(shortcode) and not row['force']:
+            # (a redo that saved nothing still has 'force' set, and the old record)
             logger.info(f"✅ Queue item completed: {shortcode}")
-            db.remove_from_queue(shortcode)
+            db.remove_from_queue(shortcode, claim)
         elif process.returncode == 2 and row['status'] == 'retry':
             # main.py queued this item for retry — keep the row
             logger.info(f"⏰ [{shortcode}] Quota exhausted — moved to retry queue")
         else:
             logger.error(f"❌ Queue item failed (rc={process.returncode}): {shortcode}\n{stderr_tail}")
-            _reschedule_or_drop(db, shortcode, url)
+            _reschedule_or_drop(db, shortcode, url, claim)
 
     except Exception as e:
         with _active_processes_lock:
             _active_processes.pop(shortcode, None)
         logger.error(f"❌ Error processing queue item {shortcode}: {e}")
-        _reschedule_or_drop(db, shortcode, url)
+        _reschedule_or_drop(db, shortcode, url, claim)
 
 
 # Background worker to process queue
 def queue_worker():
     """Background thread that processes queued items automatically"""
     logger.info("🔧 Queue worker thread started")
-    _retry_check_counter = 0
+    next_retry_check = time.monotonic() + 150
+    leading = False
     worker_db = db  # bound once, so tests can swap `db` without racing this thread
     
     while True:
         try:
+            if not is_leader():
+                time.sleep(1)
+                continue
+            if not leading:
+                leading = True
+                logger.info(f"👑 Process {os.getpid()} runs the queue")
+
+            # Processes can die at any time, not only between server restarts
+            worker_db.recover_interrupted_items()
+
             # ── Periodic retry-queue drain (every ~2.5 min) ─────────────────
-            _retry_check_counter += 1
-            if _retry_check_counter >= 30:
-                _retry_check_counter = 0
+            if time.monotonic() >= next_retry_check:
+                next_retry_check = time.monotonic() + 150
                 ready = worker_db.get_retry_ready()
                 if ready:
                     logger.info(f"🔄 Promoting {len(ready)} retry-ready item(s) back to queue")
@@ -290,8 +364,8 @@ def queue_worker():
 
             process_next_queue_item(worker_db)
             
-            # Sleep before next check
-            time.sleep(5)
+            # Short, so a link queued by any process is picked up quickly
+            time.sleep(1)
             
         except Exception as e:
             logger.error(f"Queue worker error: {e}")
@@ -306,6 +380,7 @@ logger.info("✅ Background queue worker initialized")
 class AnalyzeRequest(BaseModel):
     url: str
     force: bool = False
+    wait: bool = True  # False: queue the link and answer at once
 
     class Config:
         json_schema_extra = {
@@ -501,6 +576,8 @@ async def analyze_instagram(request: AnalyzeRequest, response: Response,
     except HTTPException as he:
         he.headers = _save_headers(shortcode, _SAVE_STATE_BY_STATUS.get(he.status_code, "failed"))
         raise
+    if isinstance(result, JSONResponse):
+        return result  # queued without waiting; carries its own headers
     response.headers.update(_save_headers(shortcode, "complete"))
     return result
 
@@ -509,26 +586,26 @@ async def _analyze_link(request: AnalyzeRequest, shortcode: str, content_type: s
                         url_str: str, start_time: datetime) -> AnalysisResponse:
     # Initialize database connection
     db = get_db()
-    claimed = False  # only a row this request claimed may be released
+    claim = None  # only a row this request claimed may be released
     
     try:
         # Step 1: Check database cache first
         logger.info(f"🔍 [{shortcode}] Checking database cache...")
         cached_result = db.check_cache(shortcode)
         
-        # Force re-analyze: the old record is only dropped once we know this
-        # request won't just get a 409
+        # Restore soft-deleted post if user is re-adding it
+        if cached_result and cached_result.get('is_hidden') == 1:
+            db.restore_post(shortcode)
+            cached_result['is_hidden'] = 0
+            logger.info(f"♻️ [{shortcode}] Restored from soft-delete.")
+
+        # Force re-analyze: the old record stays until the new one replaces it
         force_reanalyze = bool(cached_result) and request.force
         if force_reanalyze:
+            logger.info(f"🔄 [{shortcode}] Force re-analyze requested")
             cached_result = None  # fall through to fresh analysis
         elif cached_result:
-            # Restore soft-deleted post if user is re-adding it
-            if cached_result.get('is_hidden') == 1:
-                db.restore_post(shortcode)
-                cached_result['is_hidden'] = 0
-                logger.info(f"♻️ [{shortcode}] Restored from soft-delete. Returning cached data.")
-            else:
-                logger.info(f"⚡ [{shortcode}] Found in cache! Returning instantly.")
+            logger.info(f"⚡ [{shortcode}] Found in cache! Returning instantly.")
 
         if cached_result:
             # Filter response
@@ -558,25 +635,24 @@ async def _analyze_link(request: AnalyzeRequest, shortcode: str, content_type: s
         # Step 2: Not in cache - check if already being processed
         logger.info(f"💾 [{shortcode}] Not in cache")
         
+        if not request.wait:
+            return _queue_without_waiting(db, shortcode, url_str, force_reanalyze)
+
         # Step 3: Claim the processing slot, or queue if it is taken
-        claimed = db.mark_processing(shortcode, url_str, max_concurrent)
+        claim = db.mark_processing(shortcode, url_str, max_concurrent, force=force_reanalyze)
 
         already_processing = HTTPException(
             status_code=409,
             detail="This URL is already being analyzed. Please wait and try again in a moment."
         )
-        if not claimed and shortcode in db.get_processing():
+        if not claim and shortcode in db.get_processing():
             logger.warning(f"⏳ [{shortcode}] Already being processed. Please wait...")
             raise already_processing
 
-        if force_reanalyze:
-            logger.info(f"🔄 [{shortcode}] Force re-analyze requested — clearing cached data")
-            db.hard_delete_post(shortcode)
-
-        if not claimed:
+        if not claim:
             logger.warning(f"🚦 [{shortcode}] Server busy - 1 post analyzing. Adding to queue...")
             # An item that is already queued keeps its position
-            queue_position = db.add_to_queue(shortcode, url_str)
+            queue_position = db.add_to_queue(shortcode, url_str, force_reanalyze)
             if queue_position > 0:
                 logger.info(f"📝 [{shortcode}] ✅ Added to queue at position {queue_position}")
                 logger.info(f"📊 Queue status: {len(db.get_queue())} waiting | 1 analyzing")
@@ -607,35 +683,36 @@ async def _analyze_link(request: AnalyzeRequest, shortcode: str, content_type: s
             err = tempfile.TemporaryFile(mode='w+', encoding='utf-8', errors='replace')
             proc = subprocess.Popen(
                 [sys.executable, "main.py", url_str],
+                stdin=subprocess.PIPE,
                 stdout=subprocess.PIPE,
                 stderr=err,
                 text=True,
                 encoding='utf-8',
-                env={**os.environ, 'PYTHONIOENCODING': 'utf-8'},
+                env=_analysis_env(claim, force_reanalyze),
                 cwd=str(Path(__file__).parent),
                 bufsize=1
             )
             with _active_processes_lock:
                 _active_processes[shortcode] = proc
             lines = []
-            for line in proc.stdout:
-                lines.append(line)
-                lc = line.strip()
-                if "Step 4: Visual Analysis" in lc:
-                    logger.info(f"🎬 [{shortcode}] Phase 2: Visual analysis (AI processing)...")
-                elif "Step 5: Audio Transcription" in lc or "Phase 2: Audio" in lc:
-                    logger.info(f"🎙️ [{shortcode}] Phase 3: Audio transcription (Whisper)...")
-                elif "Phase 3: Light Tasks" in lc:
-                    logger.info(f"⚡ [{shortcode}] Phase 4: Music ID + Text (parallel)...")
-                elif "GENERATING COMPREHENSIVE SUMMARY" in lc:
-                    logger.info(f"🧠 [{shortcode}] Phase 5: Generating AI summary...")
-                elif "Saving to Database" in lc:
-                    logger.info(f"💾 [{shortcode}] Phase 6: Saving to database...")
-                elif "Cleaned up temp folder" in lc:
-                    logger.info(f"🗑️ [{shortcode}] Phase 7: Cleanup complete")
-            proc.wait()
-            with _active_processes_lock:
-                _active_processes.pop(shortcode, None)
+            with _stopped_if_cancelled(db, shortcode, claim, proc):
+                for line in proc.stdout:
+                    lines.append(line)
+                    lc = line.strip()
+                    if "Step 4: Visual Analysis" in lc:
+                        logger.info(f"🎬 [{shortcode}] Phase 2: Visual analysis (AI processing)...")
+                    elif "Step 5: Audio Transcription" in lc or "Phase 2: Audio" in lc:
+                        logger.info(f"🎙️ [{shortcode}] Phase 3: Audio transcription (Whisper)...")
+                    elif "Phase 3: Light Tasks" in lc:
+                        logger.info(f"⚡ [{shortcode}] Phase 4: Music ID + Text (parallel)...")
+                    elif "GENERATING COMPREHENSIVE SUMMARY" in lc:
+                        logger.info(f"🧠 [{shortcode}] Phase 5: Generating AI summary...")
+                    elif "Saving to Database" in lc:
+                        logger.info(f"💾 [{shortcode}] Phase 6: Saving to database...")
+                    elif "Cleaned up temp folder" in lc:
+                        logger.info(f"🗑️ [{shortcode}] Phase 7: Cleanup complete")
+                proc.wait()
+            _unregister(shortcode, proc)
             with err:
                 err.seek(0)
                 return proc.returncode, ''.join(lines), err.read()
@@ -655,7 +732,7 @@ async def _analyze_link(request: AnalyzeRequest, shortcode: str, content_type: s
                     proc.wait()
                 except Exception:
                     pass
-            db.remove_from_queue(shortcode)
+            db.remove_from_queue(shortcode, claim)
             raise HTTPException(
                 status_code=504,
                 detail="Analysis timed out. The process took longer than the 10-minute allowed maximum."
@@ -665,6 +742,12 @@ async def _analyze_link(request: AnalyzeRequest, shortcode: str, content_type: s
             # Log stderr from main.py to help diagnose issues
             logger.warning(f"⚠️  [{shortcode}] main.py stderr:\n{stderr[:1000]}")
         
+        if not db.holds_claim(shortcode, claim):
+            raise HTTPException(
+                status_code=400,
+                detail="Analysis stopped: the post was deleted while it was being analyzed."
+            )
+
         if returncode == 2:
             # main.py detected quota exhaustion (Instagram block or AI) and queued item for retry.
             # NOTE: Do NOT remove from queue here — main.py already called
@@ -672,7 +755,7 @@ async def _analyze_link(request: AnalyzeRequest, shortcode: str, content_type: s
             row = db.get_queue_item(shortcode)
             if row and row['status'] == 'processing':
                 # main.py could not write the retry; don't leave the slot taken
-                db.queue_for_retry(shortcode, url_str, content_type, 'quota', retry_hours=24)
+                db.queue_for_retry(shortcode, url_str, content_type, 'quota', retry_hours=24, claim=claim)
             logger.info(f"⏰ [{shortcode}] Rate limit or quota exhausted (often Instagram blocking the download). Your request has been queued for automatic retry in 24 hours.")
             raise HTTPException(
                 status_code=202,
@@ -696,7 +779,9 @@ async def _analyze_link(request: AnalyzeRequest, shortcode: str, content_type: s
         # hasn't flushed yet (race condition between subprocess write and our read).
         analysis = None
         for _attempt in range(4):
-            analysis = db.check_cache(shortcode)
+            # A redo that hasn't saved yet must not pass the old record off as new
+            redo_pending = (db.get_queue_item(shortcode) or {}).get('force')
+            analysis = None if redo_pending else db.check_cache(shortcode)
             if analysis:
                 if _attempt > 0:
                     logger.info(f"🔄 [{shortcode}] Found in database on retry {_attempt}")
@@ -730,7 +815,7 @@ async def _analyze_link(request: AnalyzeRequest, shortcode: str, content_type: s
         logger.info(f"✅ [{shortcode}] Response sent ({processing_time:.2f}s total)")
         
         # Remove from processing queue
-        db.remove_from_queue(shortcode)
+        db.remove_from_queue(shortcode, claim)
         logger.info(f"🔓 [{shortcode}] Released from processing queue")
         
         return AnalysisResponse(
@@ -743,19 +828,37 @@ async def _analyze_link(request: AnalyzeRequest, shortcode: str, content_type: s
     except HTTPException as he:
         # Don't remove from queue for 202 (retry-queued) — the item was
         # intentionally kept in the retry queue by main.py.
-        if claimed and he.status_code != 202:
-            db.remove_from_queue(shortcode)
+        if claim and he.status_code != 202:
+            db.remove_from_queue(shortcode, claim)
         raise
     except subprocess.SubprocessError as e:
         logger.error(f"❌ [{shortcode}] Subprocess error: {str(e)}")
-        if claimed:
-            db.remove_from_queue(shortcode)
+        if claim:
+            db.remove_from_queue(shortcode, claim)
         raise HTTPException(status_code=500, detail=f"Processing error: {str(e)}")
     except Exception as e:
         logger.error(f"❌ [{shortcode}] Unexpected error: {str(e)}")
-        if claimed:
-            db.remove_from_queue(shortcode)
+        if claim:
+            db.remove_from_queue(shortcode, claim)
         raise HTTPException(status_code=500, detail=f"Server error: {str(e)}")
+
+
+def _queue_without_waiting(db, shortcode: str, url: str, force: bool) -> JSONResponse:
+    row = db.get_queue_item(shortcode)
+    state = row['status'] if row else None
+    if state is None:
+        position = db.add_to_queue(shortcode, url, force)
+        if position < 0:
+            raise HTTPException(status_code=500, detail="Failed to add to queue. Please try again.")
+        state = "queued" if position else "processing"
+    elif force:
+        db.require_reanalysis(shortcode)
+    logger.info(f"📝 [{shortcode}] {state} (not waiting)")
+    return JSONResponse(
+        status_code=202,
+        content={"success": True, "cached": False, "status": state, "shortcode": shortcode},
+        headers=_save_headers(shortcode, state),
+    )
 
 
 @app.get("/cache/{shortcode}")
@@ -1106,7 +1209,8 @@ async def analysis_status(shortcode: str, token: str = Depends(verify_token)):
 
         # Check if fully analyzed
         cached = db.check_cache(shortcode)
-        if cached:
+        # While a redo is waiting or running, report that, not the old result
+        if cached and not (row and row['force']):
             return {
                 "status": "complete",
                 "shortcode": shortcode,
@@ -1428,7 +1532,7 @@ async def reset_api_token(token: str = Depends(verify_token)):
         new_token = generate_api_token()
         
         # Save to file
-        TOKEN_FILE.write_text(new_token)
+        write_token(TOKEN_FILE, new_token)
         
         # Update in-memory token so it takes effect immediately
         API_TOKEN = new_token

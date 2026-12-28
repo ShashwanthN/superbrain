@@ -18,6 +18,7 @@ import time
 # Import local modules
 from core.link_checker import validate_link
 from core.database import get_db
+from core.parent_watch import exit_when_parent_dies
 from analyzers.youtube_analyzer import analyze_youtube
 from analyzers.webpage_analyzer import analyze_webpage
 
@@ -627,7 +628,10 @@ def main():
     print_section("🔍 Step 2: Checking Cache")
     
     db = get_db()
-    cached = db.check_cache(shortcode) if db.is_connected() else None
+    # Set by the server: saving is refused once it takes the claim away
+    db.claim = os.environ.get("SUPERBRAIN_CLAIM") or None
+    force = os.environ.get("SUPERBRAIN_FORCE") == "1"
+    cached = db.check_cache(shortcode) if db.is_connected() and not force else None
     
     if cached:
         print(f"✓ Found in cache! (Analyzed on {cached.get('analyzed_at', 'unknown')})")
@@ -645,7 +649,8 @@ def main():
         print("=" * 80 + "\n")
         return
     else:
-        print("⚡ Not in cache - will analyze and save")
+        print("⚡ Re-analyzing - will replace the cached result" if force
+              else "⚡ Not in cache - will analyze and save")
 
     # ── Dispatch non-Instagram types ──────────────────────────────────────────
     if content_type == 'youtube':
@@ -960,4 +965,6 @@ def main():
     print("=" * 80 + "\n")
 
 if __name__ == "__main__":
+    if os.environ.get("SUPERBRAIN_CLAIM"):
+        exit_when_parent_dies()
     main()

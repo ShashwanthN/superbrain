@@ -59,7 +59,9 @@ CREATE TABLE processing_queue (
     retry_after TEXT,     -- for retry items
     attempts    INTEGER DEFAULT 0,
     reason      TEXT,     -- why retry is needed
-    content_type TEXT
+    content_type TEXT,
+    claim       TEXT,     -- which process is analysing it
+    force       INTEGER DEFAULT 0  -- redo a post that already has a result
 );
 ```
 
@@ -117,9 +119,6 @@ db.get_stats() -> {document_count, storage_mb, categories, capacity_used}
 # Delete (soft)
 db.delete_post(shortcode) -> bool
 
-# Hard delete (for force re-analyze)
-db.hard_delete_post(shortcode) -> bool
-
 # Restore soft-deleted
 db.restore_post(shortcode) -> bool
 
@@ -131,7 +130,7 @@ db.update_post(shortcode, updates) -> bool
 
 ```python
 # Add to queue
-db.add_to_queue(shortcode, url) -> position
+db.add_to_queue(shortcode, url, force=False) -> position
 
 # Get queue
 db.get_queue() -> List[dict]
@@ -139,14 +138,14 @@ db.get_queue() -> List[dict]
 # Get processing
 db.get_processing() -> List[str]
 
-# Claim a processing slot (False if none is free)
-db.mark_processing(shortcode, url, max_concurrent=1) -> bool
+# Claim a processing slot (None if none is free). The claim is needed to save or retry
+db.mark_processing(shortcode, url, max_concurrent=1, force=False, queued_only=False) -> str | None
 
 # Get one row, whatever its status
 db.get_queue_item(shortcode) -> dict | None
 
 # Remove from queue
-db.remove_from_queue(shortcode)
+db.remove_from_queue(shortcode, claim=None)
 
 # Get retry queue
 db.get_retry_queue() -> List[dict]

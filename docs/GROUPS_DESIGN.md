@@ -184,9 +184,9 @@ These problems exist today and would get worse once other people's links and acc
 | 5 | The queue worker loses links: it deletes scheduled retries, hangs on long output and drops failures | Keep retries, discard output, retry failures up to 3 times, and check that a result was really saved | Done, tested |
 | 6 | Links shared while offline are never resent: nothing adds to the resend queue | Store the link before sending it; remove it only once the server confirms | Done, needs a phone test |
 | 7 | Web pages get different IDs on the phone and the server, so they can go missing from collections | Same ID method on both, the server's ID wins, and old collections are repaired | Done, needs a phone test |
-| 8 | Re-analysing a post deletes the old version first, so a failed re-analysis can lose the post | Keep the old version until the new one is saved | To do |
-| 9 | With several server processes (Docker's default is 4), one that starts up takes over analyses the others are still running | Only requeue work whose process is gone, and run one queue worker | To do |
-| 10 | Resetting the access token changes it in one server process only, so the old token keeps working in the others | Read the token from one shared place | To do |
+| 8 | Re-analysing a post deletes the old version first, so a failed re-analysis can lose the post | Keep the old version until the new one is saved | Done, tested |
+| 9 | With several server processes (Docker's default is 4), one that starts up takes over analyses the others are still running | Only requeue work whose process is gone, and run one queue worker | Done, tested |
+| 10 | Resetting the access token changes it in one server process only, so the old token keeps working in the others | Read the token from one shared place | Done, tested |
 
 ### How the phone knows a link is safe
 

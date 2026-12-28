@@ -634,7 +634,7 @@ All endpoints require the `X-API-Key` header with the Access Token.
 
 | Method | Endpoint | Description |
 |---|---|---|
-| `POST` | `/analyze` | Submit a URL for analysis (queued if busy). Links to private or local network addresses are refused |
+| `POST` | `/analyze` | Submit a URL for analysis (queued if busy). Add `"wait": false` to queue it and get an answer at once. Links to private or local network addresses are refused |
 | `GET` | `/analysis-status/{shortcode}` | `complete`, `processing`, `queued`, `retry` or `not_found` |
 | `GET` | `/cache/{shortcode}` | Retrieve cached analysis by shortcode |
 | `GET` | `/recent` | List recent analyses |

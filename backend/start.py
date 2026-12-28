@@ -25,11 +25,13 @@ import importlib
 import re
 from pathlib import Path
 
+from core.token_file import write_token
+
 # ── Paths ─────────────────────────────────────────────────────────────────────
 BASE_DIR    = Path(__file__).parent.resolve()
 VENV_DIR    = BASE_DIR / ".venv"
 API_KEYS    = BASE_DIR / "config" / ".api_keys"
-TOKEN_FILE  = BASE_DIR / "token.txt"
+TOKEN_FILE  = Path(os.getenv("TOKEN_FILE", str(BASE_DIR / "token.txt")))  # as in api.py
 SETUP_DONE  = BASE_DIR / ".setup_done"
 
 IS_WINDOWS  = platform.system() == "Windows"
@@ -757,7 +759,7 @@ def setup_token_and_db():
 
     alphabet = string.ascii_uppercase + string.digits
     new_token = ''.join(secrets.choice(alphabet) for _ in range(8))
-    TOKEN_FILE.write_text(encoding='utf-8', errors='replace', data=new_token)
+    write_token(TOKEN_FILE, new_token)  # a running server reads it on every request
     ok(f"Access Token saved: {BOLD}{GREEN}{new_token}{RESET}")
     nl()
     print(f"  {YELLOW}Copy this token into the mobile app → Settings → Access Token.{RESET}")
