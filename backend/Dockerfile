@@ -2,7 +2,8 @@
 # Multi-stage build for optimized image size
 # ────────────────────────────────────────────────────────────────────────────────
 
-FROM python:3.11-slim AS builder
+ARG PYTHON=3.11
+FROM python:${PYTHON}-slim AS builder
 
 WORKDIR /app
 
@@ -22,7 +23,7 @@ RUN pip install --no-cache-dir --prefix=/install -r requirements.txt
 # Final production image
 # ────────────────────────────────────────────────────────────────────────────────
 
-FROM python:3.11-slim
+FROM python:${PYTHON}-slim
 
 LABEL maintainer="SuperBrain <sidinsearch@gmail.com>"
 LABEL description="SuperBrain API - AI-powered content analysis and archival"
