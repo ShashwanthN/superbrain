@@ -320,6 +320,13 @@ class HubsService {
     return me;
   }
 
+  /** Native code may have been refused before anything here was listening. */
+  public async signOutHubsWithoutKey(): Promise<void> {
+    for (const hub of await this.loadHubs()) {
+      if (!(await this.keyStore.getKey(hub.origin))) await this.handleUnauthorized(hub.origin);
+    }
+  }
+
   public async handleNativeSignedOut(origin: string): Promise<void> {
     const norm = normalizeHubOrigin(origin);
     if ('error' in norm) return;

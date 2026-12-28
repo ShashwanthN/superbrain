@@ -134,6 +134,8 @@ class OutboxBridge {
           }),
         );
 
+        await hubsService.signOutHubsWithoutKey().catch(() => {});
+
         // 4. Hand over any legacy pending items once (idempotent via fixed deterministic UUID)
         await handOverLegacyQueue({
           readLegacy: () => postsCache.readLegacyPendingAnalyses(),
