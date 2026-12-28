@@ -52,6 +52,7 @@ fun isLocalHost(host: String): Boolean {
     IPV4.matchEntire(host)?.let { match ->
         val (a, b) = match.destructured.toList().map { it.toInt() }
         return a == 10 || a == 127 || (a == 172 && b in 16..31) || (a == 192 && b == 168) || (a == 169 && b == 254)
+            || (a == 100 && b in 64..127) // Tailscale, which encrypts what it carries
     }
     if (':' !in host) return false
     val first = host.substringBefore(':').toIntOrNull(16)

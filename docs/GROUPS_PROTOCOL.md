@@ -60,7 +60,7 @@ payload: {"v": 1, "g": "<group ID>", "k": "<kind>", "a": "<author ID>", "t": <ti
 | `summary` | `{link_id, title, summary, tags, category, thumbnail}` | At most 300, 20,000, 30 tags of 60, and 60 characters. `thumbnail` is a blob hash or null. Everything but `link_id` may be null; `tags` is a list |
 | `failed` | `{link_id, reason}` | This server can't analyse the link |
 
-An `address` is an origin: `https://…`, or `http://…` for a private or local address only. null means the server can't be reached from outside. It can still host: it fetches from the others.
+An `address` is an origin: `https://…`, or `http://…` for a private or local address only (Tailscale's 100.64.0.0/10 counts as private: it encrypts what it carries). null means the server can't be reached from outside. It can still host: it fetches from the others.
 
 ## 4. The state of a group
 

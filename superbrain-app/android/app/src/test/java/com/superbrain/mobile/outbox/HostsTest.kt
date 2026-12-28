@@ -201,10 +201,10 @@ class HostsTest {
 
     @Test
     fun plainHttpOnlyAtHome() {
-        for (host in listOf("localhost", "nas.local", "10.0.2.2", "192.168.1.5", "172.31.0.1", "127.0.0.1", "169.254.1.1", "::1", "fd00::1", "fe80::1")) {
+        for (host in listOf("localhost", "nas.local", "10.0.2.2", "192.168.1.5", "172.31.0.1", "127.0.0.1", "169.254.1.1", "100.64.0.1", "100.127.255.254", "::1", "fd00::1", "fe80::1")) {
             assertTrue(host, isLocalHost(host))
         }
-        for (host in listOf("example.com", "8.8.8.8", "172.32.0.1", "100.64.0.1", "fdexample.com", "2001:db8::1", "local", "10.example.com")) {
+        for (host in listOf("example.com", "8.8.8.8", "172.32.0.1", "100.63.255.255", "100.128.0.1", "fdexample.com", "2001:db8::1", "local", "10.example.com")) {
             assertFalse(host, isLocalHost(host))
         }
         assertNull(client().request(listOf(HostRef(first.key.id, "http://example.com")), me, "GET", "/g/v1"))

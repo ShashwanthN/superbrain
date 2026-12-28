@@ -656,3 +656,14 @@ def test_a_new_share_stays_cheap_in_a_big_group(tmp_path):
     each = (time.perf_counter() - started) / len(more)
     assert len(store.posts(group.id)) == 10_100
     assert each < 0.05, f"{each:.3f}s a share; loading took {loaded:.1f}s"
+
+
+@pytest.mark.parametrize("host", ["192.168.1.5", "10.0.0.1", "100.64.0.1", "100.127.255.254"])
+def test_plain_http_to_a_private_address(host):
+    assert records.normalize_origin(f"http://{host}:8820") == f"http://{host}:8820"
+
+
+@pytest.mark.parametrize("host", ["8.8.8.8", "100.63.255.255", "100.128.0.1", "example.com"])
+def test_no_plain_http_to_a_public_address(host):
+    with pytest.raises(ValueError):
+        records.normalize_origin(f"http://{host}:8820")
