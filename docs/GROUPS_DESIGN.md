@@ -1,6 +1,6 @@
 # Groups: design
 
-**Status (2026-12-28):** steps 1 to 3 are built and tested on an emulator with two servers; real phones are still to do. A group's own members host it, with no separate hub. The exact rules are in [GROUPS_PROTOCOL.md](GROUPS_PROTOCOL.md).
+A group's own members host it, with no separate hub. The exact rules are in [GROUPS_PROTOCOL.md](GROUPS_PROTOCOL.md).
 
 Groups let people share what they save. A save goes to your own library and, if you pick one, to a group whose members can all see it. People in a group can have their own SuperBrain server or none.
 
@@ -11,9 +11,7 @@ Groups let people share what they save. A save goes to your own library and, if 
 - [5. How a save travels](#5-how-a-save-travels)
 - [6. What is stored where](#6-what-is-stored-where)
 - [7. Safety rules](#7-safety-rules)
-- [8. Build order](#8-build-order)
-- [9. Step 1: fixes](#9-step-1-fixes)
-- [10. Open questions](#10-open-questions)
+- [8. How the phone knows a link is safe](#8-how-the-phone-knows-a-link-is-safe)
 
 ## 1. The parts
 
@@ -131,36 +129,7 @@ Phone --personal save--> Your server (if you have one)
 - To someone outside a group, it doesn't exist.
 - A phone checks that an answer was signed by the right host, so someone who takes over an old address can't pose as it.
 
-## 8. Build order
-
-| Step | What | Status |
-|---|---|---|
-| 1 | **Fix first:** token leak, private-address links, lost saves, mismatched web page IDs | Built, needs a real phone; see [section 9](#9-step-1-fixes) |
-| 2 | **Sharing in the app:** share sheet, panel, feeds, "group only", offline sending, undo | Built, needs a real phone |
-| 3 | **Groups hosted by members:** several hosts, summaries for everyone in the group | Built, needs real servers on the internet |
-| 4 | **Hosting a person:** a separate library on a friend's server | Not started |
-| 5 | **Extras:** instant alerts, browser extension | Not started |
-
-**Test early:** try the share sheet on a few real phones, since the suggested row may vary. Google doesn't publish how many groups one app can show there. One copy of Android's source sets it at 3, which fits our limit, but that isn't confirmed for every version.
-
-## 9. Step 1: fixes
-
-These problems existed before Groups and would have got worse once other people's links were involved.
-
-| # | Problem | Fix | Status |
-|---|---|---|---|
-| 1 | `/connect-info` gives the host's full access token to anyone with the server's address, unless `ENVIRONMENT=production` | Never return the token. No client used it: the QR code carries its own | Done, tested |
-| 2 | A link can point the server at its own home network, directly, through DNS or through a redirect | Check the address at the moment of connecting, on every hop | Done, tested |
-| 3 | Export downloads thumbnail addresses taken from saved pages, and the caption lookup accepts any address containing `instagram.com/p/` | Same check as #2 | Done, tested |
-| 4 | Saves are lost when the server is busy: `/analyze` queues the link, then its own error handler removes it | Only remove a link the request itself was processing | Done, tested |
-| 5 | The queue worker loses links: it deletes scheduled retries, hangs on long output and drops failures | Keep retries, discard output, retry failures up to 3 times, and check that a result was really saved | Done, tested |
-| 6 | Links shared while offline are never resent: nothing adds to the resend queue | Store the link before sending it; remove it only once the server confirms | Done, needs a phone test |
-| 7 | Web pages get different IDs on the phone and the server, so they can go missing from collections | Same ID method on both, the server's ID wins, and old collections are repaired | Done, needs a phone test |
-| 8 | Re-analysing a post deletes the old version first, so a failed re-analysis can lose the post | Keep the old version until the new one is saved | Done, tested |
-| 9 | With several server processes (Docker's default is 4), one that starts up takes over analyses the others are still running | Only requeue work whose process is gone, and run one queue worker | Done, tested |
-| 10 | Resetting the access token changes it in one server process only, so the old token keeps working in the others | Read the token from one shared place | Done, tested |
-
-### How the phone knows a link is safe
+## 8. How the phone knows a link is safe
 
 Every `/analyze` response for a valid link carries three headers:
 
@@ -173,20 +142,3 @@ Every `/analyze` response for a valid link carries three headers:
 Any state but `failed` means the server has the link, so the phone can stop holding it. With no header (a tunnel error, for example) the phone keeps the link and tries again.
 
 If the server later gives up on a link, `/analysis-status/{shortcode}` says `not_found` with `authoritative: true`, and the phone shows the link as failed.
-
-### Still to test on a phone
-
-An emulator with Android's newest version passed the sharing, offline and undo checks. Real phones differ most in the first two:
-
-- Share a link from Instagram, YouTube and Chrome, and see how many groups the share sheet shows and how soon.
-- Leave the phone alone for a few hours and check that alerts still arrive. Some phone makers stop background work.
-- Share with the app closed, and with it already open, including a link that contains `%20`.
-- Share in airplane mode, reconnect, then open the app.
-- Share a short link (such as bit.ly) into a collection and check that it shows up there.
-- Open the updated app with old collections and check that missing web pages reappear.
-
-## 10. Open questions
-
-- **2 groups:** read as 2 per save, not 2 per person.
-- **A fixed address** for people who host from home. The free tunnel the server opens may change its address at every start.
-- **Reporting:** needed only if groups ever become open to strangers.

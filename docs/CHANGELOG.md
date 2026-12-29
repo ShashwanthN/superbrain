@@ -7,11 +7,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [2.1.0] - 2026-12-29
+
+First release of this fork, based on upstream [sidinsearch/superbrain](https://github.com/sidinsearch/superbrain) v2.0.1.
+
 ### Added
 - **OpenCode Provider**: Use OpenCode Zen or Go for summaries and image analysis. Choose the plan and models, and refresh the model list, under Settings → AI Providers.
-- **CLI status Command**: Run 'superbrain-server status' (or 'update') to show server QR code and URLs instantly and safely without crashing on startup port conflicts.
-- **Mobile Retry Queue Screen**: A dedicated screen in Settings to see failed analyses, allowing you to directly delete stuck processing items using a new 'DELETE /queue/{shortcode}' endpoint.
-- **Groups (hosting)**: Members' SuperBrain servers host groups together in their own SQLite file (`groups.db`) and copy signed records to each other, so a group keeps working while any host is up. There is nothing extra to install and no accounts. See `docs/GROUPS_DESIGN.md` and `docs/GROUPS_PROTOCOL.md`.
+- **CLI status Command**: Run `superbrain-server status` (or `update`) to show server QR code and URLs instantly and safely without crashing on startup port conflicts.
+- **Mobile Retry Queue Screen**: A dedicated screen in Settings to see failed analyses, allowing you to directly delete stuck processing items using a new `DELETE /queue/{shortcode}` endpoint.
+- **Groups (hosting)**: Members' SuperBrain servers host groups together in their own SQLite file (`groups.db`) and copy signed records to each other, so a group keeps working while any host is up. There is nothing extra to install and no accounts. See [GROUPS_DESIGN.md](GROUPS_DESIGN.md) and [GROUPS_PROTOCOL.md](GROUPS_PROTOCOL.md).
 - **Groups (server)**: Hosts analyse links shared in their groups through the existing queue (`/host` and `/g/v1` routes). Links analysed only for a group stay out of your library unless you save them. Edited text is never sent, only the AI's original, and other people's links never use your Instagram login.
 - **Groups (app)**: Create a key-based profile with a recovery code, create or join groups by invite link, QR code, or a request from someone you already share a group with, and share links to up to 2 groups per save. Group feeds, invites, requests, blocking, server hosting settings and "Save to my brain" are in the app.
 - **One-Tap Sharing**: Groups appear in Android's share sheet. A tap saves the link without opening the app, and the notification has an Undo button.
@@ -21,13 +25,21 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **Analyze Without Waiting**: `/analyze` accepts `"wait": false` to queue a link and answer at once.
 - **Thinking Level**: Choose how long an OpenCode model thinks, separately for summaries and images, from the levels that model supports.
 
+### Changed
+- **App Identity**: The app is named SuperBrain and installs alongside upstream's app with its own Android application ID (`com.superbrain.groups`) and signing key.
+- **Docker Token Storage**: The Docker image stores its Access Token in the config volume (`/app/config/token.txt`).
+- **Distribution and CI**: This fork has its own GitHub Actions workflows (CI, release, Docker image), releases, and container image (`ghcr.io/shashwanthn/superbrain-server`). It publishes no npm package.
+
 ### Security
 - **Signed Group Records and Replies**: Group records and requests are Ed25519-signed and verified, and replies from group hosts are signed so another server taking over an old address can't pose as them. Strangers' large image uploads are refused before reading the body, and removing someone ends the group's invite links. After a security review: ended invites can't be used by posing as a new host, a host only has a say about the groups it hosts, and an invite link can't change a group's addresses without asking.
 - **Stored Keys (app)**: The person's identity key and the background sender's copy of the access token are encrypted with Android's Keystore.
 - **Access Token Leak**: `/connect-info` no longer returns the access token in any environment.
 - **Private Address Links**: Links, redirects and thumbnails that lead to private or local network addresses are refused. Page downloads ignore proxy environment variables.
 
-### Fixed & Changed
+### Fixed
+- **API Docs Page**: `/docs` and `/redoc` were blank because the server's own security header blocked their scripts.
+- **Docker Data**: The Access Token, Instagram session and imported pictures survive a new container, and the Compose health check no longer needs a token.
+- **Smaller APK**: The app no longer carries code for processors that phones don't have.
 - **Lost Saves (server)**: Links sent while the server is busy stay queued, scheduled retries are kept, and failed queue items are tried up to 3 times.
 - **Lost Saves (app)**: Shared links are stored first and resent until the server confirms it has them. Links the server gave up on now show as failed instead of analyzing forever.
 - **Background Sending (app)**: Links are sent by native Android code, so they arrive even if the app is closed or was offline.
@@ -46,16 +58,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **UI Fix**: Fixed a visual bug where the 'Analyzing...' placeholder cards on the Home Screen were erroneously deleted from the feed after using the Share Intent.
 - **Visual Polish**: Converted remaining text emojis (brain, heart) in app screens to native Ionicons.
 
-## [Unreleased]
-
-### Added
-- **CLI status Command**: Run 'superbrain-server status' (or 'update') to show server QR code and URLs instantly and safely without crashing on startup port conflicts.
-- **Mobile Retry Queue Screen**: A dedicated screen in Settings to see failed analyses, allowing you to directly delete stuck processing items using a new 'DELETE /queue/{shortcode}' endpoint.
-
-### Fixed & Changed
-- **UI Performance**: Resolved 15-20s navigation freezes when navigating to Settings or Library screens by returning cached data instantly and pushing blocking calls to the background.
-- **UI Fix**: Fixed a visual bug where the 'Analyzing...' placeholder cards on the Home Screen were erroneously deleted from the feed after using the Share Intent.
-- **Visual Polish**: Converted remaining text emojis (brain, heart) in app screens to native Ionicons.
+For upstream releases between 1.0.0 and 2.0.1, see the [upstream releases page](https://github.com/sidinsearch/superbrain/releases).
 
 ## [1.0.0] - 2026-03-31
 
@@ -264,112 +267,4 @@ superbrain/
 └── .gitignore           # Git ignore patterns
 ```
 
----
 
-## Install Guides
-
-### Backend
-
-```bash
-cd backend
-python -m venv venv
-source venv/bin/activate  # Windows: venv\Scripts\activate
-pip install -r requirements.txt
-cp .env.example .env
-# Edit .env with your values
-python -m uvicorn api:app --reload
-```
-
-### Frontend
-
-```bash
-cd superbrain-app
-npm install
-npx expo start
-# Press 'a' for Android
-```
-
-### Docker (Production)
-
-```bash
-cd backend
-docker-compose up -d
-```
-
----
-
-## Known Issues & Limitations
-
-### Current Limitations
-
-1. **Single-User Only**: No user authentication system (designed for personal use)
-2. **SQLite Database**: Not suitable for high-concurrency (consider PostgreSQL for scaling)
-3. **Basic Rate Limiting**: Per-IP only (implement per-user for multi-tenant)
-4. **No Data Encryption**: Database stored unencrypted (enable filesystem encryption)
-
-### Planned Improvements
-
-- [ ] Multi-user support with authentication
-- [ ] PostgreSQL database migration option
-- [ ] Per-user rate limiting
-- [ ] Data encryption at rest
-- [ ] Enhanced search capabilities
-- [ ] Advanced analytics dashboard
-- [ ] iOS app version
-- [ ] Web interface
-
----
-
-## Migration Guide
-
-### From v0.x to v1.0
-
-The upgrade maintains backward compatibility. Follow these steps:
-
-1. **Backup your database**
-   ```bash
-   cp backend/superbrain.db backend/superbrain.db.backup
-   ```
-
-2. **Update code**
-   ```bash
-   git pull origin main
-   ```
-
-3. **Update environment**
-   ```bash
-   cp backend/.env.example backend/.env.updated
-   diff backend/.env backend/.env.updated  # Compare
-   # Merge new settings into your .env
-   ```
-
-4. **Rebuild containers**
-   ```bash
-   docker-compose build --no-cache
-   docker-compose up -d
-   ```
-
-5. **Verify health**
-   ```bash
-   curl http://localhost:5000/health
-   ```
-
----
-
-## Support
-
-- 📖 [Documentation](docs/)
-- 🐛 [Report Bug](https://github.com/sidinsearch/superbrain/issues)
-- 💡 [Request Feature](https://github.com/sidinsearch/superbrain/issues)
-- 🔒 [Security](SECURITY.md)
-- 📋 [Deployment](DEPLOYMENT.md)
-
----
-
-## License
-
-This project is licensed under the AGPL-3.0 License - see [LICENSE](LICENSE) file for details.
-
----
-
-**Last Updated**: March 31, 2026

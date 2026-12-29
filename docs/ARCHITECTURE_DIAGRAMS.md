@@ -1,551 +1,177 @@
 # SuperBrain Architecture Diagrams
 
+Diagrams of the current SuperBrain architecture, data flows, navigation, AI routing, and Docker deployment.
+
 ## System Architecture
 
-```
-┌─────────────────────────────────────────────────────────────────────────────┐
-│                                 SuperBrain                                  │
-│                                                                             │
-│  ┌──────────────────────────────────────────────────────────────────────┐  │
-│  │                    Mobile App (React Native/Expo)                     │  │
-│  │  ┌────────────────┐  ┌─────────────┐  ┌──────────┐  ┌────────────┐  │  │
-│  │  │  HomeScreen    │  │ Settings    │  │ Library  │  │PostDetail  │  │  │
-│  │  │  (Feed)        │  │ (API Keys)  │  │(Collect) │  │(Viewer)    │  │  │
-│  │  └────────────────┘  └─────────────┘  └──────────┘  └────────────┘  │  │
-│  │           ▲                      ▲                                    │  │
-│  │           └──────────────────────┘                                    │  │
-│  │                    ▼                                                  │  │
-│  │          ┌──────────────────────┐                                    │  │
-│  │          │   ApiService (Axios) │◄─────────x─ API Token (AsyncStore)│  │
-│  │          └──────────────────────┘                                    │  │
-│  └──────────────────────────────────────────────────────────────────────┘  │
-│                          │ X-API-Key Header                              │  │
-│                          │ (Sync Code or Token)                           │  │
-│                          ▼                                               │  │
-│  ┌──────────────────────────────────────────────────────────────────────┐  │
-│  │                  FastAPI Backend (Python 3.11)                       │  │
-│  │                                                                       │  │
-│  │  ┌────────────────────────────────────────────────────────────────┐  │  │
-│  │  │  REST API Endpoints                                           │  │  │
-│  │  │  ├─ POST /analyze      (analyze URL)                          │  │  │
-│  │  │  ├─ GET  /cache/{id}   (retrieve cached)                      │  │  │
-│  │  │  ├─ GET  /recent       (timeline)                             │  │  │
-│  │  │  ├─ GET  /search       (full-text)                            │  │  │
-│  │  │  ├─ GET  /collections  (list collections)                     │  │  │
-│  │  │  └─ POST /collections  (create collection)                    │  │  │
-│  │  └────────────────────────────────────────────────────────────────┘  │  │
-│  │                          │                                         │  │  │
-│  │  ┌─────────────────────┬─┴──────────────────────┬──────────────┐  │  │  │
-│  │  │                     │                        │              │  │  │  │
-│  │  ▼                     ▼                        ▼              ▼  │  │  │
-│  │┌──────────────┐ ┌─────────────────────┐ ┌──────────────┐ ┌────────┐ │  │
-│  ││ ModelRouter   │ │  Analyzer Pipeline  │ │ Link Checker │ │DateBase │ │  │
-│  ││              │ │ (Multi-analyzer     │ │              │ │ Manager │ │  │
-│  ││ • Groq       │ │  coordinator)       │ │ • Instagram  │ │         │ │  │
-│  ││ • Gemini     │ │ ┌──────────────────┐│ │ • YouTube    │ │ SQLite  │ │  │
-│  ││ • OpenRouter │ │ │text_analyzer     ││ │ • Web pages  │ │ Tables: │ │  │
-│  ││ • Ollama     │ │ │visual_analyze    ││ │ • URL        │ │ analyses│ │  │
-│  ││              │ │ │audio_transcribe  ││ │ • Shortener  │ │ queue   │ │  │
-│  ││ EMA Ranking  │ │ │youtube_analyzer  ││ │   Resolution │ │ collect.│ │  │
-│  ││ Failover     │ │ │webpage_analyzer  ││ │              │ │         │ │  │
-│  ││ Rate-limit   │ │ │music_identifier  ││ │              │ │ WAL:✓   │ │  │
-│  ││ Cooldown     │ │ │caption.py        ││ │              │ │ Indices:│ │  │
-│  ││              │ │ └──────────────────┘│ │              │ │ 3 active│ │  │
-│  │└──────────────┘ └─────────────────────┘ └──────────────┘ └────────┘ │  │
-│  │                                                                       │  │
-│  └──────────────────────────────────────────────────────────────────────┘  │
-│     ▲                       ▲           ▲           ▲           ▲         │  │
-│     │                       │           │           │           │         │  │
-└─────┼───────────────────────┼───────────┼───────────┼───────────┼─────────┘  │
-      │                       │           │           │           │            │
-      │                       │           │           │           │            │
-      ▼                       ▼           ▼           ▼           ▼            │
-  ┌────────────┐        ┌────────────┐ ┌──────────┐ ┌──────────┐ ┌────────┐   │
-  │   Groq     │        │  Gemini    │ │OpenRouter│ │ Ollama   │ │Shazam  │   │
-  │  API       │        │   API      │ │  API     │ │ (local)  │ │ API    │   │
-  │            │        │            │ │          │ │          │ │        │   │
-  │Text/Vision │        │Text/Vision │ │Text/Vision   Multi    │ │Music   │   │
-  │ Models     │        │ Models     │ │          │ │Model     │ │ ID     │   │
-  └────────────┘        └────────────┘ └──────────┘ └──────────┘ └────────┘   │
+```text
++-----------------------------------------------------------------------------+
+|                                  SuperBrain                                 |
+|                                                                             |
+|  +-----------------------------------------------------------------------+  |
+|  |  Android App (React Native 0.81 / Expo SDK 54 / com.superbrain.groups)|  |
+|  |                                                                       |  |
+|  |  Screens (20)  -->  Services (TypeScript)  -->  localDb.ts (SQLite)   |  |
+|  |                           |                                           |  |
+|  |                           +--> api.ts (personal & /host routes)       |  |
+|  |                           +--> groupApi.ts --> nativeOutbox.ts        |  |
+|  |                                                    |                  |  |
+|  |                                Kotlin Outbox (Ed25519 keys, WorkMgr,  |  |
+|  |                                share targets, alerts, Keystore)       |  |
+|  +------------------------------------+-------------------------+--------+  |
+|                                       | X-API-Key               | Ed25519   |
+|                                       | (Access Token)          | (/g/v1/*) |
+|                                       v                         v           |
+|  +-----------------------------------------------------------------------+  |
+|  |           FastAPI Backend (Python 3.12 Docker / 3.10+ local)          |  |
+|  |                                                                       |  |
+|  |  api.py (personal, queue, /settings, /host owner, /library)           |  |
+|  |  groups/routes.py (/g/v1/*, /i, /host/*)                              |  |
+|  |        |                    |                    |                    |  |
+|  |        v                    v                    v                    |  |
+|  |  ModelRouter           main.py Orchestrator   groups/ Hosting         |  |
+|  |  - OpenCode (opt.)     - visual_analyze.py    - state.py (pure rules) |  |
+|  |  - Groq                - audio_transcribe.py  - sync.py (peer repl.)  |  |
+|  |  - Gemini              - music_identifier.py  - analysis.py (jobs)    |  |
+|  |  - OpenRouter          - text_analyzer.py     - net.py (signed HTTP)  |  |
+|  |  - Ollama              - youtube_analyzer.py  - url_guard.py          |  |
+|  |                        - webpage_analyzer.py                          |  |
+|  |                        - caption.py                                   |  |
+|  |        |                    |                    |                    |  |
+|  |        v                    v                    v                    |  |
+|  |  superbrain.db (WAL)                     groups.db (WAL, secure_del)  |  |
+|  |  analyses, processing_queue,             meta, groups, records, undos,|  |
+|  |  collections, group_jobs,                dropped, undone, posts,      |  |
+|  |  share_links, deleted_log                blobs, blob_refs, peers, ... |  |
+|  +-----------------------------------------------------------------------+  |
++-----------------------------------------------------------------------------+
 ```
 
----
+## Content Analysis & Save Flow
 
-## Data Flow: Content Analysis
-
-```
-┌────────────────────────────────────────────────────────────────────────────┐
-│                          User shares URL                                   │
-│                      (from Instagram, YouTube, etc.)                        │
-└────────────────────────┬───────────────────────────────────────────────────┘
-                         │
-                         ▼
-            ┌────────────────────────────────┐
-            │ ShareHandlerScreen             │
-            │ (Deep link interceptor)        │
-            │ Validates & routes URL         │
-            └────────────┬───────────────────┘
-                         │
-                         ▼
-            ┌────────────────────────────────┐
-            │ /analyze API Endpoint          │
-            │ POST { url, force: boolean }   │
-            │ Checks sync code or API token  │
-            └────────────┬───────────────────┘
-                         │
-                         ▼
-            ┌────────────────────────────────┐
-            │ Link Validator                 │
-            │ ├─ Detect type (IG/YT/Web)    │
-            │ ├─ Generate shortcode          │
-            │ └─ Check if already cached     │
-            └────────────┬───────────────────┘
-                         │
-                ┌────────┴──────────┐
-                │                   │
-         Cache HIT (200)    Cache MISS
-                │                   │
-                ▼                   ▼
-          Return 200          Enqueue to
-          with Post data      processing_queue
-                                   │
-                                   ▼
-                        (Return 503 "Queued")
-                                   │
-                         ┌─────────┴─────────┐
-                         │ Background Job    │
-                         │ (Process Post)    │
-                         └────────┬──────────┘
-                                  │
-                    ┌─────────────┼─────────────┐
-                    │             │             │
-                    ▼             ▼             ▼
-            ┌──────────────┐ ┌─────────────┐ ┌────────────┐
-            │ Instagram    │ │ YouTube     │ │ Web page   │
-            │ Post         │ │ Video       │ │            │
-            └──────┬───────┘ └────┬────────┘ └────┬───────┘
-                   │              │               │
-        ┌──────────┴──────────────┬───────────────┤
-        │                         │               │
-        ▼                         ▼               ▼
-    ┌────────────────┐    ┌────────────────┐ ┌────────────┐
-    │ Analyze        │    │ YouTube        │ │ Webpage    │
-    │ ├─ Caption     │    │ Analyzer       │ │ Analyzer   │
-    │ ├─ Visual      │    │ (Gemini native)│ │ (BS4/Traf) │
-    │ ├─ Audio       │    │                │ │            │
-    │ ├─ Music ID    │    │ One API call   │ │ Extract    │
-    │ └─ Text        │    │ Full analysis  │ │ & Parse    │
-    └────────┬───────┘    └────────┬───────┘ └────────┬───┘
-             │                     │                  │
-             └─────────────────────┼──────────────────┘
-                                   │
-                                   ▼
-                       ┌───────────────────────────┐
-                       │ ModelRouter Selection     │
-                       │ (Pick fastest available)  │
-                       │                           │
-                       │ Try in order:             │
-                       │ 1. Groq (fastest)        │
-                       │ 2. Gemini                │
-                       │ 3. OpenRouter            │
-                       │ 4. Ollama (fallback)     │
-                       └───────────┬───────────────┘
-                                   │
-                              ┌────┴────┐
-                              │          │
-                        Success       Failed
-                              │          │
-                              ▼          ▼
-                         ┌────────┐ ┌─────────────┐
-                         │ Call   │ │ Set retry   │
-                         │ AI     │ │ (rate-limit │
-                         │ Model  │ │ cooldown)   │
-                         │        │ │             │
-                         │ Get    │ │ Try next    │
-                         │ Result │ │ provider    │
-                         └────┬───┘ └──────┬──────┘
-                              │           │
-                              ▼           ▼
-                         ┌─────────────────────────┐
-                         │ Extract fields:         │
-                         │ • title                 │
-                         │ • summary               │
-                         │ • tags                  │
-                         │ • category              │
-                         │ • music                 │
-                         │ • transcription         │
-                         └──────────┬──────────────┘
-                                    │
-                                    ▼
-                         ┌──────────────────────┐
-                         │ Save to SQLite:      │
-                         │ analyses table       │
-                         │                      │
-                         │ Update queue        │
-                         │ status → completed  │
-                         └───────────┬─────────┘
-                                     │
-                                     ▼
-                         (Analysis complete)
-                         Post available in /cache
-                         HomeScreen refreshes
+```text
+Share URL (Instagram / YouTube / Web page)
+  |
+  +--> Android ShareActivity
+         |
+         +--> Tapped a group target in share sheet --> OneTap (no screen)
+         +--> Tapped SuperBrain --> ShareHandlerScreen (pick collections / up to 2 groups)
+                                        |
+                                        v
+                     Kotlin Outbox (stored locally first)
+                       |                            |
+        POST /analyze (wait: false)         POST /g/v1/records (signed)
+                       |                            |
+                       v                            v
+                Your server                 Any group host
+           (returns headers:                       |
+            X-SuperBrain-Shortcode,                +<-- /g/v1/sync --> other hosts
+            X-SuperBrain-Save-State,               |
+            X-SuperBrain-Already-Saved)            v
+                       |                   POST /g/v1/changes (all members)
+                       v
+         Link Validator (link_checker.py + url_guard.py)
+           |
+           +--> Cache hit (complete) --> return cached post
+           +--> Queue miss --> processing_queue (max_concurrent = 1)
+                                   |
+                                   v
+                   Queue Worker (single leader via process_lock.py)
+                     |
+                     +--> Instagram: visual + audio + music + text in parallel
+                     +--> YouTube: Gemini native analysis
+                     +--> Web page: scraper + AI summary
+                     |
+                     v
+            Save to superbrain.db (analyses table)
+            (Up to 3 attempts, 20-minute ANALYSIS_LIMIT per run)
 ```
 
----
+## App Navigation Hierarchy
 
-## Mobile App Navigation Hierarchy
-
-```
-RootStack
-├── Splash
-│   └─ Initial loading screen
-│      └─ Routes to: Home (if initialized) or Splash (if not)
-│
-├── Home (Main Tab)
-│   ├─ Shows feed of recent posts
-│   ├─ Search posts
-│   ├─ Filter by category
-│   └─ Can navigate to:
-│       ├─ PostDetail (tap post)
-│       ├─ Settings (gear icon)
-│       └─ ShareHandler (share URL from another app)
-│
-├── Library (Collections Tab)
-│   ├─ Shows all user collections
-│   ├─ "Watch Later" (default)
-│   ├─ Custom collections
-│   └─ Can navigate to:
-│       ├─ CollectionDetail (tap collection)
-│       ├─ Create new collection
-│       └─ Settings
-│
-├── Settings
-│   ├─ API configuration
-│   │  ├─ Sync code pairing
-│   │  └─ Custom API URL
-│   ├─ AI Provider setup
-│   │  ├─ Groq API key
-│   │  ├─ Gemini API key
-│   │  └─ OpenRouter API key
-│   ├─ Notification preferences
-│   ├─ Data import/export
-│   ├─ Instagram login
-│   └─ About app
-│
-├── PostDetail
-│   ├─ Display post:
-│   │  ├─ Thumbnail
-│   │  ├─ Title
-│   │  ├─ Summary
-│   │  ├─ Tags
-│   │  ├─ Category
-│   │  ├─ Music
-│   │  └─ Transcription (if available)
-│   ├─ Actions:
-│   │  ├─ Share
-│   │  ├─ Add to collection
-│   │  ├─ Retry analysis
-│   │  └─ Delete
-│   └─ Notification action: "Mark as Watched"
-│
-├── CollectionDetail
-│   ├─ Show all posts in collection
-│   ├─ Remove posts
-│   ├─ Delete collection
-│   └─ Export collection
-│
-├── ShareHandler (Entry point from other apps)
-│   ├─ Receive URL (Instagram, YouTube, etc.)
-│   ├─ Route to analyzer
-│   ├─ Show processing UI
-│   └─ Navigate to PostDetail once complete
-│
-├── FailedAnalysis
-│   ├─ Show posts that failed analysis
-│   ├─ Display failure reason
-│   ├─ Retry mechanism
-│   └─ Delete failed posts
-│
-├── AIProvider
-│   ├─ Configure API keys
-│   ├─ Test provider connectivity
-│   ├─ View available models
-│   └─ Set provider priority
-│
-├── Instagram
-│   ├─ Instagram login flow
-│   ├─ Credential storage (IG client setup)
-│   └─ Logout option
-│
-└── DataImportExport
-    ├─ Export data (JSON)
-    ├─ Import data
-    ├─ Backup to file
-    ├─ Restore from backup
-    └─ Scheduled backup config
+```text
+RootStack (20 screens in superbrain-app/src/screens/)
+├── Splash                  Startup / initialization
+├── Home                    Feed, search, category filter
+├── Library                 Collections, groups, failed analyses
+├── Settings                Server URL, Access Token, profile, hosting, blocked people
+├── PostDetail              Full post view, edit, re-analyze, delete
+├── CollectionDetail        Posts in a collection
+├── ShareHandler            Save panel for shared links (collections, up to 2 groups, undo)
+├── FailedAnalysis          Failed analyses on device
+├── RetryQueue              Server retry queue (re-run or delete)
+├── AIProvider              Provider keys and OpenCode plan/models/thinking level
+├── Instagram               Instagram credentials
+├── DataImportExport        JSON / ZIP import and export
+├── QRScanner               Scan server QR code or group invite
+├── Profile                 Ed25519 key setup, name, photo, recovery code, forget shares
+├── ServerHosting           Server name, public address, daily limit, hosted groups
+├── BlockedPeople           View and unblock people locally
+├── GroupDetail             Group feed, members, hosting switch, pin, mute, owner actions
+├── AddPeople               Create invite links/QR codes or send requests to contacts
+├── GroupRequests           Accept, ignore, or block join requests
+└── InviteJoin              Join a group from an invite link
 ```
 
----
+## Model Router Decision Flow
 
-## Database Query Patterns
-
-### Most Common
-```
-┌──────────────────────────────────────────┐
-│ 1. Fetch recent posts (HomeScreen)      │
-├──────────────────────────────────────────┤
-│ SELECT * FROM analyses                   │
-│ WHERE is_hidden = 0                      │
-│ ORDER BY analyzed_at DESC                │
-│ LIMIT 50                                 │
-│ [Uses index: idx_analyses_analyzed_at]   │
-└──────────────────────────────────────────┘
-
-┌──────────────────────────────────────────┐
-│ 2. Fetch by category (CategoryScreen)   │
-├──────────────────────────────────────────┤
-│ SELECT * FROM analyses                   │
-│ WHERE category = ?                       │
-│ AND is_hidden = 0                        │
-│ ORDER BY analyzed_at DESC                │
-│ [Uses index: idx_analyses_category]      │
-└──────────────────────────────────────────┘
-
-┌──────────────────────────────────────────┐
-│ 3. Check cache before analysis           │
-├──────────────────────────────────────────┤
-│ SELECT * FROM analyses                   │
-│ WHERE shortcode = ?                      │
-│ [Uses PRIMARY KEY index]                 │
-└──────────────────────────────────────────┘
-
-┌──────────────────────────────────────────┐
-│ 4. Get queue status                      │
-├──────────────────────────────────────────┤
-│ SELECT status, COUNT(*) FROM             │
-│ processing_queue                         │
-│ GROUP BY status                          │
-│ [Uses index: idx_queue_status]           │
-└──────────────────────────────────────────┘
-
-┌──────────────────────────────────────────┐
-│ 5. Find posts for retry (retry logic)   │
-├──────────────────────────────────────────┤
-│ SELECT * FROM processing_queue           │
-│ WHERE status = 'failed'                  │
-│ AND retry_after < datetime('now')        │
-│ ORDER BY retry_after ASC                 │
-│ [Uses index: idx_queue_retry]            │
-└──────────────────────────────────────────┘
+```text
+AI request (text or vision)
+  |
+  +--> If OpenCode model configured for this task (priority -100):
+  |      try OpenCode (with chosen thinking level)
+  |      if text model fails and vision model is set, try vision model for summary
+  |
+  +--> Ranked fallback order (EMA smoothing alpha = 0.3):
+  |      Text:   Groq -> Gemini -> OpenRouter -> Ollama
+  |      Vision: Gemini -> Groq -> OpenRouter -> Ollama
+  |
+  +--> Result:
+         Success --> update EMA latency in config/model_rankings.json
+         HTTP 429 --> 30-minute cooldown (1800 s), try next model
+         Other error --> 5-minute cooldown (300 s), try next model
 ```
 
----
+OpenRouter free models refresh every 6 hours into `config/openrouter_free_models.json`.
 
-## Model Router Decision Tree
+## Group Host Replication
 
-```
-┌─────────────────────────────────────────────────────────┐
-│ Content needs AI processing                            │
-├─────────────────────────────────────────────────────────┤
-│ Is it text OR vision?                                  │
-└────────────────┬──────────────────────────┬────────────┘
-                 │                          │
-             TEXT                       VISION
-                 │                          │
-                 ▼                          ▼
-    ┌─────────────────────┐    ┌─────────────────────┐
-    │ TEXT PRIORITY:      │    │ VISION PRIORITY:    │
-    ├─────────────────────┤    ├─────────────────────┤
-    │ 1. Groq (fastest)   │    │ 1. Gemini (strong)  │
-    │    EMA score: ? sec │    │    EMA score: ? sec │
-    │                     │    │                     │
-    │ 2. Gemini          │    │ 2. Groq Vision      │
-    │    EMA score: ? sec │    │    EMA score: ? sec │
-    │                     │    │                     │
-    │ 3. OpenRouter      │    │ 3. OpenRouter Vision│
-    │    (free auto-discovered) │    (free discovered) │
-    │    EMA score: ? sec │    │    EMA score: ? sec │
-    │                     │    │                     │
-    │ 4. Ollama (fallback)│    │ 4. Ollama Vision    │
-    │    EMA score: ? sec │    │    (local CPU slow) │
-    └──────────┬──────────┘    └──────────┬──────────┘
-               │                          │
-       ┌───────┴──────────┬───────────────┴───────┐
-       │                  │                       │
-       ▼                  ▼                       ▼
-  Try Provider      Provider Down?        Success?
-                    (in cooldown)              │
-                    ├─ 5 min: generic      ┌──┴─ YES
-                    │ error                 │
-                    ├─30 min: rate-limit    │ Store result
-                    │ (429 HTTP)            │ Update EMA
-                    │                       │ Return
-                    └─ Try next provider    │
-                                            ▼
-                                        Complete
+```text
+Member A's Phone  --(Ed25519 signed POST /g/v1/records)-->  Host 1
+Member B's Phone  --(Ed25519 signed POST /g/v1/records)-->  Host 2
+                                                              ^
+                                   POST /g/v1/sync (long poll)|
+                                                              v
+                                                            Host 3
+
+Each host verifies every record signature and derives identical state
+using backend/groups/state.py (independent of arrival order).
 ```
 
----
+## Docker Deployment Architecture
 
-## API Request/Response Flow
-
-```
-┌──────────────────────────────────────────────────────────────────────────┐
-│ Mobile App                         FastAPI Backend      External APIs   │
-├──────────────────────────────────────────────────────────────────────────┤
-│                                                                          │
-│ POST /analyze                                                           │
-│ Headers:                                                                │
-│   X-API-Key: <sync-code|api-token>                                     │
-│ Body:                                                                   │
-│   { url: "https://instagram.com/p/...", force: false }                 │
-│ ├─────────────────────────────────────────────────────►                │
-│                                                         │                │
-│                                       Verify auth       │                │
-│                                       Validate URL      │                │
-│                                       Check cache       │                │
-│                                                         │                │
-│                                   ┌─────────────────┐  │                │
-│                                   │ Cache hit?      │  │                │
-│                                   │ YES → return    │  │                │
-│                                   │       200 OK    │  │                │
-│                                   │       {Post}    │  │                │
-│                                   └────────┬────────┘  │                │
-│                                            │           │                │
-│                                   NO → Enqueue        │                │
-│                                       processing       │                │
-│                                                        │                │
-│                                   ┌──────────────┐    │                │
-│                                   │ Max queue?   │    │                │
-│                                   │ YES → 503    │    │                │
-│                                   │ {"detail":   │    │                │
-│                                   │  "Queued"}   │    │                │
-│                                   └────────┬─────┘    │                │
-│                                            │          │                │
-│       ◄─────────────────────────────────────          │                │
-│       Response: 503 Queued                           │                │
-│       {"success": false, "cached": false,            │                │
-│        "error": "Request queued..."}                 │                │
-│                                            │          │                │
-│       (Wait loop, poll /queue-status)      │          │                │
-│                                            │          │                │
-│                       │       Background processing:   │                │
-│                       │       ├─ Link validation       │                │
-│                       │       ├─ Content download      │                │
-│                       │       ├─ Analyzer pipeline     │                │
-│                       │       ├─ Model selection ──────────────────►   │
-│                       │       │                                   Groq  │
-│                       │       │                              or Gemini  │
-│                       │       │                           or OpenRouter │
-│                       │       │                              or Ollama  │
-│                       │       │                                   ◄──── │
-│                       │       ├─ Parse response           Result JSON  │
-│                       │       ├─ Store in SQLite                │       │
-│                       │       └─ Update queue status          ┌─┘       │
-│                       │                                       │         │
-│       GET /cache/{shortcode}                                 │         │
-│       ◄────────────────────────────────────────────────────┐ │         │
-│       Response: 200 OK                                    │ │         │
-│       {"success": true,                                  │ │         │
-│        "cached": true,                                  │ │         │
-│        "data": {...post...},                            │ │         │
-│        "processing_time": 15.2}                         │ │         │
-│       ◄────────────────────────────────────────────────┘─┘         │
-│                                                                      │
-└──────────────────────────────────────────────────────────────────────┘
+```text
+Docker host
+  |
+  +-- Port 5000 --> Container: superbrain (or superbrain-api via Compose)
+                      Image: ghcr.io/shashwanthn/superbrain-server:latest
+                      Base: python:3.12-slim (non-root appuser, uid 1000)
+                      Healthcheck: GET /ping (unauthenticated)
+                      Volumes:
+                        superbrain-data   -> /app/data   (superbrain.db, groups.db)
+                        superbrain-config -> /app/config (token.txt, server.key, AI config)
 ```
 
----
+## Key File Reference
 
-## Deployment Architecture
-
-```
-┌──────────────────────────────────────────────────────────┐
-│                   Docker Host                           │
-├──────────────────────────────────────────────────────────┤
-│                                                          │
-│  ┌────────────────────────────────────────────────────┐ │
-│  │       Docker Container: superbrain-backend         │ │
-│  │       (python:3.11-slim)                           │ │
-│  ├────────────────────────────────────────────────────┤ │
-│  │                                                    │ │
-│  │  ┌──────────────────────────────────────────────┐ │ │
-│  │  │ Uvicorn Server                               │ │ │
-│  │  │ :5000                                        │ │ │
-│  │  │ ├─ FastAPI app                              │ │ │
-│  │  │ ├─ REST routes                              │ │ │
-│  │  │ └─ CORS middleware                          │ │ │
-│  │  └──────────────────────────────────────────────┘ │ │
-│  │                      ▲                             │ │
-│  │                      │ HTTP                        │ │
-│  │                      │                             │ │
-│  │  ┌──────────────────┴──────────────────────────┐  │ │
-│  │  │ Analyzer Threads (concurrent job processing) │ │ │
-│  │  │ ├─ max_concurrent threads                   │  │ │
-│  │  │ ├─ Queue management                         │  │ │
-│  │  │ └─ Error recovery                           │  │ │
-│  │  └──────┬──────────────────────────────────────┘  │ │
-│  │         │                                          │ │
-│  │  ┌──────┴─────────────────────────────────────┐   │ │
-│  │  │ Local Resources                            │   │ │
-│  │  │ ├─ Whisper model (optional)               │   │ │
-│  │  │ ├─ Ollama connection (optional)           │   │ │
-│  │  │ └─ ffmpeg (ffmpeg package)                │   │ │
-│  │  └──────────────────────────────────────────┘   │ │
-│  │                                                   │ │
-│  └────────────────────────────────────────────────────┘ │
-│         ▲           ▲           ▲           ▲          │
-│         │           │           │           │          │
-│    Ports │      Volumes │      │           │          │
-│    5000  │   /config    │      │           │          │
-│          │   /temp      │      │           │          │
-│          │   /db        │      │           │          │
-└──────────┼───────────┼──────┼───────────┼──────────┘
-           │            │        │           │
-           │            │        │           │
-           ▼            ▼        ▼           ▼
-      Host:5000    ~/.api_keys  ~/tmp  ~/db/superbrain.db
-      (localhost)  (persisted)  (temp) (persisted)
-
-
-           └──────────┬───────────┘
-                      │ (Optional: Ngrok tunnel)
-                      │
-                      ▼
-              ngrok TCP tunnel
-              (public URL for mobile)
-              ngrok.io/xxxxx:5000
-
-```
-
----
-
-## Key Files Location Reference
-
-| Component | File | Lines | Purpose |
-|-----------|------|-------|---------|
-| **API Server** | `backend/api.py` | 1000+ | Main FastAPI application |
-| **Orchestrator** | `backend/main.py` | 300+ | Multi-analyzer coordinator |
-| **Model Router** | `backend/core/model_router.py` | 805 | AI provider selection & routing |
-| **Database** | `backend/core/database.py` | 200+ | SQLite schema & CRUD |
-| **Link Validator** | `backend/core/link_checker.py` | 200+ | URL detection & parsing |
-| **Text Analyzer** | `backend/analyzers/text_analyzer.py` | 80+ | Metadata analysis |
-| **Visual Analyzer** | `backend/analyzers/visual_analyze.py` | 150+ | Frame extraction |
-| **App Root** | `superbrain-app/App.tsx` | 200+ | Navigation & deep linking |
-| **Home Screen** | `superbrain-app/src/screens/HomeScreen.tsx` | 200+ | Main feed UI |
-| **Post Detail** | `superbrain-app/src/screens/PostDetailScreen.tsx` | 250+ | Post viewer UI |
-| **API Service** | `superbrain-app/src/services/api.ts` | 150+ | HTTP client wrapper |
-| **Types** | `superbrain-app/src/types/index.ts` | 80+ | TypeScript interfaces |
-
----
-
-## Conclusion
-
-This architecture diagram shows:
-- **Clean separation** between frontend and backend
-- **Intelligent routing** through the ModelRouter
-- **Scalable design** with background job processing
-- **Local-first approach** with SQLite persistence
-- **Multi-provider AI** with automatic failover
-
-The system handles content from multiple sources (Instagram, YouTube, web) through a unified pipeline and serves results efficiently through a REST API.
+| Component | File | Purpose |
+|---|---|---|
+| API server & queue worker | `backend/api.py` (2457 lines) | Personal, queue, settings, `/library`, and owner `/host` routes |
+| Orchestrator | `backend/main.py` (926 lines) | Parallel analysis execution and result saving |
+| Model router | `backend/core/model_router.py` (1499 lines) | Multi-provider routing, EMA ranking, cooldowns |
+| Library DB | `backend/core/database.py` (1322 lines) | `superbrain.db` schema, migrations, queue claims |
+| Group routes | `backend/groups/routes.py` | `/g/v1/*`, `/i`, and `/host/*` routes |
+| Group store | `backend/groups/store.py` | `groups.db` schema, views, blobs, replication state |
+| App root | `superbrain-app/App.tsx` | Navigation stack and notification handlers |
+| API client | `superbrain-app/src/services/api.ts` (978 lines) | REST client for personal and `/host` routes |
+| Native outbox | `superbrain-app/android/app/src/main/java/com/superbrain/mobile/outbox/` | Ed25519 keys, offline queue, share targets, alerts |

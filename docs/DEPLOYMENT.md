@@ -1,428 +1,164 @@
-# SuperBrain Production Deployment Guide
+# Deployment Guide
 
-## 📋 Table of Contents
+Options and operational tasks for running SuperBrain on your own hardware or a server.
 
-- [Pre-Deployment Checklist](#pre-deployment-checklist)
-- [Backend Deployment](#backend-deployment)
-- [Android App Deployment](#android-app-deployment)
-- [Monitoring & Maintenance](#monitoring--maintenance)
-- [Troubleshooting](#troubleshooting)
-- [Security Best Practices](#security-best-practices)
+## Hosting options
 
----
+The backend runs anywhere with Python 3.10+ (or Docker).
 
-## Pre-Deployment Checklist
+| Platform | Typical cost | Notes |
+|---|---|---|
+| **Home PC / laptop** | Free | Use ngrok or a reverse proxy to expose; disable sleep/hibernate |
+| **Raspberry Pi** | One-time hardware | Low-power always-on home server |
+| **AWS EC2** | Free tier eligible | `t2.micro` handles personal use |
+| **DigitalOcean** | Low monthly VPS | Basic droplet |
+| **Hetzner** | Low monthly VPS | Fast EU-based VPS |
+| **Google Cloud Run** | Pay-per-use | Serverless container hosting |
 
-### ✅ Code Quality
+For cloud hosting, expose the backend behind HTTPS (recommended) or open port `5000` in your firewall and point the app at your server's public URL.
 
-- [ ] All tests passing (`pytest tests/` for backend)
-- [ ] No console warnings or errors in logs
-- [ ] Code linting passes (`biome check` for TypeScript)
-- [ ] No hardcoded secrets or API keys
-- [ ] Environment variables documented in `.env.example`
-- [ ] Dependencies updated and secure (`pip check`, `npm audit`)
+## Pre-deployment checklist
 
-### ✅ Configuration
+- Set at least one AI provider key (`GEMINI_API_KEY` recommended).
+- Keep `.env`, `config/.api_keys`, `token.txt`, and `config/server.key` out of version control.
+- Restrict `ALLOWED_ORIGINS` if serving browser clients (empty defaults to `*` for mobile app compatibility).
+- Put HTTPS in front of the backend when exposing it to the internet.
+- Back up both `superbrain.db` and `groups.db`, plus `config/server.key` if you host groups.
 
-- [ ] `.env` file created with production values
-- [ ] Database backed up
-- [ ] API keys properly configured
-- [ ] Instagram credentials validated
-- [ ] CORS origins restricted to production domains
-- [ ] Debug mode disabled (`ENVIRONMENT=production`)
+## Backend deployment
 
-### ✅ Security
+### Option 1: Prebuilt Docker image (GHCR)
 
-- [ ] HTTPS/TLS certificates obtained
-- [ ] CORS properly configured
-- [ ] Rate limiting enabled
-- [ ] API authentication verified
-- [ ] Database access restricted
-- [ ] Logs don't contain sensitive data
-
-### ✅ Documentation
-
-- [ ] README.md updated with deployment info
-- [ ] API documentation up-to-date
-- [ ] Configuration options documented
-- [ ] Known issues documented
-
----
-
-## Backend Deployment
-
-### Option 1: Docker (Recommended)
-
-#### Quick Start
+Multi-arch images (`linux/amd64`, `linux/arm64`, Python 3.12) are published to `ghcr.io/shashwanthn/superbrain-server` with tags `latest`, `2.1.0`, `2.1`, and `main`.
 
 ```bash
-# 1. Navigate to backend directory
+docker run -d --name superbrain --restart unless-stopped \
+  -p 5000:5000 \
+  -v superbrain-data:/app/data -v superbrain-config:/app/config \
+  -v superbrain-static:/app/static \
+  -e GEMINI_API_KEY=your_key_here \
+  ghcr.io/shashwanthn/superbrain-server:latest
+
+# Read the generated Access Token for the Android app
+docker exec superbrain cat /app/config/token.txt
+```
+
+Mount all three volumes:
+- `/app/data` stores `superbrain.db` and `groups.db`.
+- `/app/config` stores `token.txt`, AI settings (`model_rankings.json`, `opencode_*.json`, `openrouter_free_models.json`, `.api_keys`), and `server.key` (the server's Ed25519 identity key for Groups).
+- `/app/static` stores pictures from imported ZIP files.
+
+Useful commands:
+
+```bash
+curl http://localhost:5000/ping
+docker logs -f superbrain
+docker stop superbrain && docker rm superbrain
+```
+
+### Option 2: Docker Compose from source
+
+```bash
 cd backend
-
-# 2. Create production environment file
 cp .env.example .env
-# Edit .env with production values
-
-# 3. Build and start containers
-docker-compose build
-docker-compose up -d
-
-# 4. Verify health
-curl http://localhost:5000/health
+# Edit .env with your API keys and optional settings
+docker compose up -d --build
 ```
 
-#### Docker Compose Services
+Useful commands:
 
 ```bash
-# View running services
-docker-compose ps
-
-# View logs
-docker-compose logs -f superbrain-api
-
-# Stop services
-docker-compose down
-
-# Restart services
-docker-compose restart
-
-# Scale workers (update docker-compose.yml WORKERS env var)
-docker-compose up -d --scale superbrain-api=1
+docker compose ps
+docker compose logs -f superbrain-api
+docker compose restart
+docker compose down
 ```
 
-#### Volume Persistence
+Note that `backend/Dockerfile` configures `HEALTHCHECK` against `/ping` (unauthenticated). `backend/docker-compose.yml` currently checks `/health`, which requires `X-API-Key`; if Compose reports the container as unhealthy with HTTP 401, verify liveness via `curl http://localhost:5000/ping` or override `healthcheck` to call `/ping`.
 
-```bash
-# Database persists in volume: superbrain-db
-# Configuration persists in volume: superbrain-config
-# Uploads persist in volume: superbrain-uploads
-# Logs persist in volume: superbrain-logs
+### Option 3: systemd service (Linux)
 
-# To backup database
-docker-compose exec superbrain-api cp /app/superbrain.db /app/superbrain.db.backup
-```
+Create `/etc/systemd/system/superbrain.service`:
 
-### Option 2: Systemd Service (Linux)
-
-```bash
-# Create systemd service file
-sudo nano /etc/systemd/system/superbrain.service
-
+```ini
 [Unit]
 Description=SuperBrain API
 After=network.target
 
 [Service]
 Type=simple
-User=www-data
-WorkingDirectory=/app/backend
+User=superbrain
+WorkingDirectory=/opt/superbrain/backend
 Environment="ENVIRONMENT=production"
-environment="PORT=5000"
-ExecStart=/usr/bin/python3 -m uvicorn api:app --host 0.0.0.0 --port 5000 --workers 4
+ExecStart=/opt/superbrain/backend/.venv/bin/python -m uvicorn api:app --host 0.0.0.0 --port 5000 --workers 2
 Restart=on-failure
 
 [Install]
 WantedBy=multi-user.target
+```
 
-# Enable and start service
+Enable and start:
+
+```bash
 sudo systemctl daemon-reload
-sudo systemctl enable superbrain
-sudo systemctl start superbrain
-
-# View status
+sudo systemctl enable --now superbrain
 sudo systemctl status superbrain
-
-# View logs
 sudo journalctl -u superbrain -f
 ```
 
-### Option 3: Manual Python
+### Option 4: Direct Python
 
 ```bash
-# Install dependencies
+cd backend
+python3 -m venv .venv
+source .venv/bin/activate
 pip install -r requirements.txt
-
-# Create .env file
-cp .env.example .env
-# Edit .env
-
-# Start application
-export ENVIRONMENT=production
-python -m uvicorn api:app --host 0.0.0.0 --port 5000 --workers 4
+ENVIRONMENT=production python -m uvicorn api:app --host 0.0.0.0 --port 5000 --workers 2
 ```
 
-### Health Checks
+Multiple uvicorn workers coordinate automatically using file locks (`superbrain-locks/` and `groups-locks/`). Only one process runs the queue worker, and resetting the Access Token applies across all workers via `TOKEN_FILE`.
+
+### Health checks
 
 ```bash
-# Check API health
-curl http://localhost:5000/health
+# Unauthenticated liveness check (no DB)
+curl http://localhost:5000/ping
 
-# Check database
-curl http://localhost:5000/db-status
+# Unauthenticated server status
+curl http://localhost:5000/status
 
-# Monitor logs
-docker-compose logs -f superbrain-api
-# or
-tail -f /var/log/superbrain.log
+# Authenticated health check (includes DB stats)
+curl -H "X-API-Key: YOUR_TOKEN" http://localhost:5000/health
 ```
 
----
+## Reverse proxy and HTTPS
 
-## Android App Deployment
-
-### Build APK for Release
-
-```bash
-# 1. Update version in app.json
-nano app.json
-# Update "version": "1.0.0"
-
-# 2. Generate keystore (one-time)
-keytool -genkey -v -keystore superbrain.jks -keyalg RSA -keysize 2048 -validity 9999 \
-  -alias superbrain-key
-
-# 3. Build signed APK
-eas build --platform android --build-type apk
-
-# Or build locally
-cd superbrain-app/android
-./gradlew assembleRelease
-
-# 4. APK located at:
-# android/app/build/outputs/apk/release/app-release.apk
-```
-
-### Build AAB for Play Store
-
-```bash
-# 1. Build AAB
-eas build --platform android --build-type aab
-
-# Or locally
-cd superbrain-app/android
-./gradlew bundleRelease
-
-# 2. AAB located at:
-# android/app/build/outputs/bundle/release/app-release.aab
-
-# 3. Upload to Google Play Console
-# - Create app listing
-# - Upload AAB
-# - Fill in description, screenshots, etc.
-# - Configure release settings
-# - Submit for review
-```
-
-### App Store Configuration
-
-1. **App Metadata**
-   - Title: SuperBrain
-   - Description: Clear, concise description
-   - Screenshots: 6-8 high-quality screenshots
-   - Feature graphic: 1024x500px
-
-2. **Content Rating**
-   - Fill out content rating questionnaire
-   - Category: Productivity/Tools
-
-3. **Release Notes**
-   - Document new features and fixes
-   - Link to changelog
-
-4. **Privacy Policy**
-   - Host privacy policy URL
-   - Data collection transparency
-
----
-
-## Monitoring & Maintenance
-
-### Log Monitoring
-
-```bash
-# View real-time logs
-docker-compose logs -f superbrain-api
-
-# Search logs
-docker-compose logs | grep "ERROR"
-docker-compose logs | grep "warning"
-
-# Export logs
-docker-compose logs --timestamps > logs_backup.txt
-```
-
-### Performance Monitoring
-
-```bash
-# Check container resource usage
-docker stats
-
-# Monitor database size
-du -sh backend/superbrain.db
-
-# Check disk usage
-df -h
-
-# Memory usage
-free -h
-```
-
-### Automated Backups
-
-```bash
-# Schedule daily database backup via crontab
-crontab -e
-
-# Add this line for daily backup at 2 AM
-0 2 * * * cd /app/backend && cp superbrain.db superbrain.db.bak.$(date +\%Y\%m\%d) && find . -name "superbrain.db.bak.*" -mtime +30 -delete
-
-# View cron logs
-sudo tail -f /var/log/syslog | grep CRON
-```
-
-### Update Procedures
-
-```bash
-# 1. Back up database
-docker-compose exec superbrain-api cp /app/superbrain.db /app/superbrain.db.backup
-
-# 2. Pull latest code
-git pull origin main
-
-# 3. Rebuild Docker image
-docker-compose build --no-cache
-
-# 4. Update containers (zero-downtime)
-docker-compose up -d
-
-# 5. Verify health
-curl http://localhost:5000/health
-
-# 6. Check logs for errors
-docker-compose logs superbrain-api
-
-# 7. Rollback if needed
-docker-compose down
-docker-compose up -d  # Uses previous image
-docker-compose exec superbrain-api cp /app/superbrain.db.backup /app/superbrain.db
-```
-
----
-
-## Troubleshooting
-
-### API Won't Start
-
-```bash
-# Check logs
-docker-compose logs superbrain-api
-
-# Common issues:
-# 1. Port already in use
-lsof -i :5000
-kill -9 <PID>
-
-# 2. Invalid configuration
-docker-compose exec superbrain-api python -c "from config_settings import settings; print(settings.LOG_LEVEL)"
-
-# 3. Database locked
-docker-compose exec superbrain-api python -c "import sqlite3; sqlite3.connect('superbrain.db')"
-```
-
-### Database Issues
-
-```bash
-# Check database integrity
-docker-compose exec superbrain-api python -c "import sqlite3; db = sqlite3.connect('superbrain.db'); cursor = db.cursor(); cursor.execute('PRAGMA integrity_check'); print(cursor.fetchall())"
-
-# Reset database (WARNING: Removes all data)
-docker-compose exec superbrain-api rm superbrain.db
-docker-compose restart
-```
-
-### API Requests Failing
-
-```bash
-# Test connectivity
-docker-compose exec superbrain-api curl -v http://localhost:5000/health
-
-# Check API logs for errors
-docker-compose logs superbrain-api | grep ERROR
-
-# Test with valid API key
-curl -H "X-API-Key: your-key" http://localhost:5000/posts
-```
-
-### Out of Memory
-
-```bash
-# Check memory usage
-docker stats
-
-# Limit container memory in docker-compose.yml
-services:
-  superbrain-api:
-    deploy:
-      resources:
-        limits:
-          memory: 2G
-
-# Clear unused docker resources
-docker system prune -a
-docker volume prune
-```
-
----
-
-## Security Best Practices
-
-### Network Security
-
-```bash
-# 1. Use firewall to restrict access
-sudo ufw allow 5000/tcp  # Only allow internal network
-sudo ufw allow from 192.168.1.0/24 to any port 5000
-
-# 2. Use HTTPS in production (nginx proxy)
-# See nginx-proxy configuration below
-
-# 3. Disable SSH root login
-sudo nano /etc/ssh/sshd_config
-# Set: PermitRootLogin no
-sudo systemctl restart ssh
-```
-
-### Nginx Reverse Proxy Setup
+Place Nginx (or Caddy/Traefik) in front of port `5000` when exposing the server on the internet.
 
 ```nginx
-# /etc/nginx/sites-available/superbrain
-
 upstream superbrain_backend {
-    server localhost:5000;
+    server 127.0.0.1:5000;
 }
 
 server {
     listen 80;
-    server_name api.superbrain.app;
-
-    # Redirect HTTP to HTTPS
+    server_name superbrain.example.org;
     return 301 https://$server_name$request_uri;
 }
 
 server {
     listen 443 ssl http2;
-    server_name api.superbrain.app;
+    server_name superbrain.example.org;
 
-    # SSL certificates (use certbot)
-    ssl_certificate /etc/letsencrypt/live/api.superbrain.app/fullchain.pem;
-    ssl_certificate_key /etc/letsencrypt/live/api.superbrain.app/privkey.pem;
+    ssl_certificate /etc/letsencrypt/live/superbrain.example.org/fullchain.pem;
+    ssl_certificate_key /etc/letsencrypt/live/superbrain.example.org/privkey.pem;
 
-    # Security headers
     add_header Strict-Transport-Security "max-age=31536000" always;
     add_header X-Frame-Options "DENY" always;
     add_header X-Content-Type-Options "nosniff" always;
 
-    # Proxy configuration
+    client_max_body_size 10m;
+
     location / {
         proxy_pass http://superbrain_backend;
         proxy_set_header Host $host;
@@ -430,83 +166,99 @@ server {
         proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
         proxy_set_header X-Forwarded-Proto $scheme;
         proxy_connect_timeout 60s;
-        proxy_send_timeout 60s;
-        proxy_read_timeout 60s;
+        proxy_send_timeout 120s;
+        proxy_read_timeout 120s;
     }
-
-    # Rate limiting
-    limit_req_zone $binary_remote_addr zone=api_limit:10m rate=10r/s;
-    limit_req zone=api_limit burst=20 nodelay;
 }
 ```
 
-### SSL Certificate (Let's Encrypt)
+Obtain a certificate with Certbot:
 
 ```bash
-# Install Certbot
-sudo apt-get install certbot python3-certbot-nginx
-
-# Obtain certificate
-sudo certbot certonly --nginx -d api.superbrain.app
-
-# Auto-renew
-sudo systemctl enable certbot.timer
-sudo systemctl start certbot.timer
+sudo certbot certonly --nginx -d superbrain.example.org
 ```
 
-### Secrets Management
+If this server hosts Groups, set its public HTTPS origin in the app under **Settings → Server hosting** (or via `PUT /host`).
+
+## Backups and updates
+
+### Back up data
+
+With SQLite in WAL mode, use SQLite's online backup command rather than copying an active file directly:
 
 ```bash
-# Use environment variables (never in code)
-export API_KEY=$(openssl rand -hex 32)
-export DB_PASSWORD=$(openssl rand -base64 32)
-
-# Or use systemd secret files
-sudo echo "API_KEY=..." | sudo tee /etc/superbrain/secrets > /dev/null
-sudo chmod 600 /etc/superbrain/secrets
+# Prebuilt Docker image
+docker exec superbrain python -c "import sqlite3; s=sqlite3.connect('/app/data/superbrain.db'); d=sqlite3.connect('/app/data/superbrain.db.backup'); s.backup(d); d.close(); s.close()"
+docker exec superbrain python -c "import sqlite3; s=sqlite3.connect('/app/data/groups.db'); d=sqlite3.connect('/app/data/groups.db.backup'); s.backup(d); d.close(); s.close()"
 ```
 
----
+Also back up `/app/config` (especially `token.txt`, `.api_keys`, and `server.key` for group host identity). You can also export your library as JSON or ZIP via `GET /export` (or **Settings → Data Import/Export** in the app).
 
-## Performance Optimization
+### Update
 
-### Database Optimization
-
-```sql
--- Check indices
-PRAGMA index_info(idx_posts_created);
-
--- Add missing indices
-CREATE INDEX idx_posts_user ON posts(user_id);
-CREATE INDEX idx_posts_category ON posts(category);
-
--- Vacuum database
-VACUUM;
-```
-
-### Caching
+Prebuilt Docker image:
 
 ```bash
-# Configure header caching in nginx
-# (See nginx configuration above)
+docker pull ghcr.io/shashwanthn/superbrain-server:latest
+docker stop superbrain && docker rm superbrain
+# Re-run the docker run command above with the same volume names
 ```
 
-### Load Testing
+Docker Compose from source:
 
 ```bash
-# Install Apache Bench
-sudo apt-get install apache2-utils
-
-# Load test
-ab -n 1000 -c 10 http://localhost:5000/health
+git pull origin main
+cd backend
+docker compose build --no-cache
+docker compose up -d
+curl http://localhost:5000/ping
 ```
 
----
+## Android app builds
 
-## Contact & Support
+The Android app uses application ID `com.superbrain.groups` (Kotlin/Java package stays `com.superbrain.mobile`), so it installs alongside upstream's app (`com.superbrain.mobile`).
 
-- **Issues**: Report on GitHub
-- **Security**: Email security@example.com
-- **Documentation**: Check docs/ folder
+> Never run `expo prebuild`. The native project in `superbrain-app/android/` is edited by hand and would be overwritten.
 
-**Last Updated**: March 2026
+### Download a release APK
+
+Download `superbrain.apk` (and its checksum `superbrain.apk.sha256`) from [Releases](https://github.com/ShashwanthN/superbrain/releases):
+
+- Stable link: `https://github.com/ShashwanthN/superbrain/releases/latest/download/superbrain.apk`
+
+### Build locally with Gradle
+
+Requires JDK 17 and the Android SDK.
+
+```bash
+cd superbrain-app
+npm install
+cd android
+./gradlew :app:testDebugUnitTest :app:assembleRelease
+```
+
+Output APK: `superbrain-app/android/app/build/outputs/apk/release/app-release.apk`.
+
+### Build with EAS
+
+```bash
+cd superbrain-app
+eas build --platform android --profile preview --non-interactive
+```
+
+## Troubleshooting
+
+| Problem | Check |
+|---|---|
+| Port `5000` already in use | `lsof -i :5000` and stop the conflicting process, or change `API_PORT` |
+| `401 Invalid Access Token` | Confirm `X-API-Key` matches `/app/config/token.txt` or `backend/token.txt` |
+| SQLite integrity check | `python -c "import sqlite3; c=sqlite3.connect('superbrain.db'); print(c.execute('PRAGMA integrity_check').fetchall())"` |
+| Memory usage high | Inspect `docker stats` and check leftover files in `temp/` |
+| Group hosts cannot reach each other | Confirm each reachable host has a public HTTPS address (or `GROUPS_ALLOW_LOCAL=1` for local testing only) |
+
+## Security
+
+- Run the server behind HTTPS when accessible outside a private network.
+- Restrict firewall access to port `5000` if using a reverse proxy.
+- Use a secondary/dedicated Instagram account if configuring Instagram credentials.
+- Report vulnerabilities privately through [GitHub Security Advisories](https://github.com/ShashwanthN/superbrain/security/advisories/new). See [../SECURITY.md](../SECURITY.md).

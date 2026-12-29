@@ -1,657 +1,309 @@
-# SuperBrain Technical Reference Guide
-
-## Quick Start for Developers
-
-### Backend Setup
-```bash
-# Prerequisites
-- Python 3.11+
-- Git
-
-# Clone and setup
-cd backend
-python3 -m venv venv
-source venv/bin/activate  # On Windows: venv\Scripts\activate
-pip install -r requirements.txt
-
-# Interactive setup wizard (handles everything)
-python start.py
-
-# Or manual startup
-python -m uvicorn api:app --host 0.0.0.0 --port 5000 --reload
-```
-
-### Frontend Setup
-```bash
-# Prerequisites
-- Node.js 18+
-- Expo CLI
-
-cd superbrain-app
-npm install
-
-# Run on Android emulator/device
-npm run android
-
-# Or start Expo dev server
-npm start
-```
-
-### Docker Deployment
-```bash
-cd backend/
-docker-compose up --build
-
-# Health check
-curl http://localhost:5000/ping
-```
-
----
-
-## API Authentication
-
-### Access Token Flow
-1. **Backend Startup**: Generates/loads `token.txt` with an 8-character alphanumeric Access Token.
-    ```
-    ABCD1234
-    ```
-
-2. **Mobile App**: User enters server URL + Access Token in Settings.
-    - Stored in AsyncStorage: `apiUrl`, `apiToken`
-    - Invalid/legacy token formats are cleaned automatically by the app service.
-
-3. **Request Header**:
-    ```http
-    X-API-Key: ABCD1234
-    ```
-
-4. **Validation** (`api.py verify_token`):
-    ```python
-    if x_api_key != API_TOKEN:
-         raise HTTPException(401, "Invalid Access Token")
-    ```
-
-### Token Rotation
-```bash
-# Backend endpoint
-POST /reset/api-token
-Headers: X-API-Key: <current-token>
-
-# Response
-{"success": true, "new_token": "WXYZ6789", "message": "..."}
-```
-
----
-
-## Configuration Management
-
-### API Keys Storage
-**Location**: `config/.api_keys` (gitignored)
-
-**Format**:
-```
-GROQ_API_KEY=gsk_xxxxx...
-GEMINI_API_KEY=AIza...
-OPENROUTER_API_KEY=sk-or-...
-OPENCODE_API_KEY=oc_sk_...
-```
-
-**Loading** (ModelRouter):
-```python
-API_KEYS_FILE = CONFIG_DIR / ".api_keys"
-
-def _load_api_keys(self):
-    keys = {}
-    if API_KEYS_FILE.exists():
-        with open(API_KEYS_FILE) as f:
-            for line in f:
-                if '=' in line:
-                    k, v = line.strip().split('=', 1)
-                    keys[k.strip()] = v.strip()
-    return keys
-```
-
-### Environment Variables (Frontend)
-**Source**: `package.json` → `EXPO_PUBLIC_*` pattern
-
-```bash
-# .env.local (expo reads these)
-EXPO_PUBLIC_API_URL=http://10.0.2.2:5000   # Android emulator localhost
-EXPO_PUBLIC_API_URL=http://192.168.1.100:5000  # LAN
-EXPO_PUBLIC_API_URL=https://ngrok-url.ngrok.io  # Remote
-```
-
-### Dynamic Model Rankings
-**File**: `config/model_rankings.json`
-
-**Format**:
-```json
-{
-  "groq/text": {
-    "attempts": 42,
-    "failures": 2,
-    "ema_response_time_sec": 1.45,
-    "last_success": "2025-03-31T14:23:10.123Z",
-    "cooldown_until": null
-  },
-  "gemini/vision": {
-    "attempts": 23,
-    "failures": 0,
-    "ema_response_time_sec": 3.2,
-    "last_success": "2025-03-31T14:25:33.456Z",
-    "cooldown_until": "2025-03-31T14:55:00.000Z"  # Rate-limited until this time
-  }
-}
-```
-
-**Update Mechanism** (ModelRouter):
-- After successful response: Update EMA using formula:
-  ```
-  ema_new = (1 - α) * ema_old + α * response_time
-  where α = 0.3 (smoothing factor)
-  ```
-- On failure: Mark cooldown timestamp
-- On startup: Load rankings and apply cooldowns
-
----
-
-## Database Queries by Feature
-
-### HomeScreen - Get Recent Posts
-```python
-# backend/api.py
-@app.get("/recent")
-async def get_recent_posts(
-    limit: int = Query(10, ge=1, le=100),
-    x_api_key: str = Header(...)
-):
-    db = get_db()
-    query = "SELECT * FROM analyses WHERE is_hidden = 0 ORDER BY analyzed_at DESC LIMIT ?"
-    posts = db._conn.execute(query, (limit,)).fetchall()
-    return [dict(p) for p in posts]
-```
-
-### LibraryScreen - Get Collections
-```python
-# frontend/src/services/collections.ts
-async getCollections(): Promise<Collection[]> {
-    const headers = await this.getHeaders();
-    const response = await axios.get(`${this.apiUrl}/collections`, { headers });
-    return response.data.collections.map(c => ({
-        ...c,
-        postIds: JSON.parse(c.post_ids)
-    }));
-}
-```
-
-### PostDetailScreen - Get Single Post
-```python
-# backend/api.py
-@app.get("/cache/{shortcode}")
-async def get_post_by_shortcode(
-    shortcode: str,
-    x_api_key: str = Header(...)
-):
-    db = get_db()
-    query = "SELECT * FROM analyses WHERE shortcode = ?"
-    row = db._conn.execute(query, (shortcode,)).fetchone()
-    if not row:
-        raise HTTPException(404, "Post not found")
-    return dict(row)
-```
-
-### Search - Full-text Search
-```python
-# backend/api.py
-@app.get("/search")
-async def search_posts(
-    q: str = Query(..., min_length=2),
-    category: Optional[str] = None,
-    limit: int = Query(20, le=100),
-    x_api_key: str = Header(...)
-):
-    db = get_db()
-    where_clauses = ["is_hidden = 0"]
-    params = [f"%{q}%", f"%{q}%"]
-    
-    where_clauses.append("(title LIKE ? OR summary LIKE ?)")
-    
-    if category:
-        where_clauses.append("category = ?")
-        params.append(category)
-    
-    query = f"""
-        SELECT * FROM analyses
-        WHERE {' AND '.join(where_clauses)}
-        ORDER BY analyzed_at DESC
-        LIMIT ?
-    """
-    params.append(limit)
-    posts = db._conn.execute(query, params).fetchall()
-    return [dict(p) for p in posts]
-```
-
----
-
-## Analyzer Integration
-
-### Adding a New Analyzer
-
-**Step 1**: Create `analyzers/new_analyzer.py`
-```python
-#!/usr/bin/env python3
-"""
-New Content Type Analyzer
-"""
-
-import sys
-from pathlib import Path
-sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
-
-from core.model_router import get_router
-
-def analyze_new_content(url: str, raw_content: str) -> dict:
-    """
-    Analyze new content type.
-    
-    Returns:
-        dict with keys: success (bool), analysis (str) or error (str)
-    """
-    prompt = """Analyze this content and provide insights.
-    
-    CONTENT:
-    {raw_content}
-    
-    TASK: Extract main points, categorize, and summarize."""
-    
-    router = get_router()
-    try:
-        analysis = router.generate_text(prompt)  # Routes automatically
-        return {"success": True, "analysis": analysis}
-    except RuntimeError as e:
-        return {"success": False, "error": str(e)}
-```
-
-**Step 2**: Update `main.py`
-```python
-from analyzers.new_analyzer import analyze_new_content
-
-# In generate_final_summary():
-if results['new_content']:
-    new_summary = "NEW CONTENT ANALYSIS:\n"
-    for item in results['new_content']:
-        if item['output']:
-            new_summary += f"- {item['output'][:500]}\n"
-```
-
-**Step 3**: Update `api.py` POST /analyze
-```python
-# In analyze_endpoint():
-if is_new_content_type:
-    main_result = subprocess.run(
-        [BACKEND_PYTHON, "analyzers/new_analyzer.py", temp_file.name],
-        capture_output=True, text=True, timeout=120
-    )
-```
-
----
-
-## Frontend Service Integration
-
-### Adding a New Endpoint
-
-**Step 1**: Backend (api.py)
-```python
-@app.get("/new-feature/{param}")
-async def new_feature_endpoint(
-    param: str = Query(...),
-    x_api_key: str = Header(...)
-):
-    """New feature endpoint"""
-    return {"result": "data"}
-```
-
-**Step 2**: Frontend Service (api.ts)
-```typescript
-async getNewFeature(param: string): Promise<any> {
-    try {
-        const headers = await this.getHeaders();
-        const baseUrl = await this.getBaseUrl();
-        const response = await axios.get(
-            `${baseUrl}/new-feature/${param}`,
-            { headers }
-        );
-        return response.data;
-    } catch (error) {
-        throw error;
-    }
-}
-```
-
-**Step 3**: Use in Screen Component
-```typescript
-import apiService from '../services/api';
-
-export default function NewScreen() {
-    const [data, setData] = useState(null);
-    
-    useEffect(() => {
-        apiService.getNewFeature('test-param')
-            .then(setData)
-            .catch(err => console.error(err));
-    }, []);
-    
-    return <View>{/* render data */}</View>;
-}
-```
-
----
-
-## Error Handling Patterns
-
-### Backend Error Responses
-```python
-# 400 Bad Request
-raise HTTPException(400, "Invalid URL format")
-
-# 401 Unauthorized
-raise HTTPException(401, "Invalid API key")
-
-# 404 Not Found
-raise HTTPException(404, "Post not found")
-
-# 503 Service Unavailable (busy: the link is queued and will be analyzed)
-raise HTTPException(
-    503,
-    "Server busy analyzing 1 post. Your request is queued (position: 1). ..."
-)
-
-# 500 Internal Server Error
-raise HTTPException(500, "Analysis failed. All models offline.")
-```
-
-### Frontend Error Handling
-```typescript
-async analyzePost(url: string): Promise<ApiResponse> {
-    try {
-        const response = await axios.post<ApiResponse>(
-            `${baseUrl}/analyze`,
-            { url },
-            { headers }
-        );
-        return response.data;
-    } catch (error: any) {
-        if (error.response?.status === 503) {
-            // Queued - return special response
-            return {
-                success: false,
-                cached: false,
-                error: error.response.data.detail || 'Request queued',
-            };
-        }
-        if (error.response?.status === 401) {
-            // Auth failed
-            await this.clearToken();
-        }
-        throw error;
-    }
-}
-```
-
----
-
-## Performance Optimization Tips
-
-### Database
-1. **Use indices wisely**: Already have `category`, `analyzed_at`, `content_type`
-2. **WAL mode**: Enabled by default; good for concurrent reads
-3. **Soft deletes**: Use `is_hidden` flag instead of DELETE
-
-```python
-# Good: Uses index
-db.execute("SELECT * FROM analyses WHERE category = ? ORDER BY analyzed_at DESC LIMIT 50")
-
-# Bad: Full table scan
-db.execute("SELECT * FROM analyses WHERE title LIKE '%keyword%'")
-# Solution: Add FTS table if needed
-```
-
-### Model Router
-1. **EMA ranking works automatically** — don't bypass
-2. **Respect cooldown periods** — prevents rate-limit hammering
-3. **Monitor model availability** — check dashboard before load spikes
-
-### Mobile App
-1. **Cache aggressively**: Use `postsCache.ts`
-2. **Lazy load**: Post thumbnails, transcriptions
-3. **Batch requests**: Get multiple posts in one call if possible
-4. **Use AsyncStorage**: For frequently accessed values (API token, url)
-
----
-
-## Monitoring & Debugging
-
-### Backend Logs
-```bash
-# Live logs
-docker logs -f superbrain-backend
-
-# Structured logging (JSON)
-docker logs superbrain-backend | grep -E "ERROR|CRITICAL"
-```
-
-### Check Model Router Status
-```bash
-# Inside container
-docker exec superbrain-backend python model_router.py
-
-# Output shows current rankings:
-# Model               Response Time    Failures    Status
-# groq/text           1.23 sec         0           ✓ Online
-# gemini/vision       3.54 sec         0           ✓ Online (cooldown 5m)
-# openrouter/text     4.12 sec         2           ✓ Online
-```
-
-### Database Statistics
-```bash
-# Via API
-curl -H "X-API-Key: <token>" http://localhost:5000/stats
-
-# Via CLI
-sqlite3 superbrain.db
-> SELECT COUNT(*) FROM analyses;
-> SELECT category, COUNT(*) FROM analyses GROUP BY category;
-```
-
-### Mobile App Debugging
-```bash
-# View network requests (React Native Debugger)
-npm start  # Starts dev server
-# Open Chrome DevTools: chrome://inspect
-
-# AsyncStorage inspection
-import AsyncStorage from '@react-native-async-storage/async-storage';
-AsyncStorage.getAllKeys().then(keys => console.log(keys));
-```
-
----
-
-## Deployment Scenarios
-
-### Scenario 1: Personal Use (Local Network)
-```bash
-# Backend on laptop/NAS
-docker-compose up
-
-# Get IP
-ip addr show  # e.g., 192.168.1.100
-
-# Mobile app settings
-API URL: http://192.168.1.100:5000
-API Token: (from console output)
-```
-
-### Scenario 2: Remote Access (VPS)
-```bash
-# Backend on VPS with Ngrok
-python start.py
-# Select: Setup Ngrok
-# Get Ngrok URL: https://abc123.ngrok.io
-
-# Mobile app settings
-API URL: https://abc123.ngrok.io
-API Token: (from console output)
-```
-
-### Scenario 3: Cloud Deployment (AWS/GCP)
-```bash
-# Push Docker image
-docker build -t superbrain:latest .
-docker tag superbrain:latest gcr.io/project/superbrain:latest
-docker push gcr.io/project/superbrain:latest
-
-# Deploy to Cloud Run / ECS / Kubernetes
-# Ensure volumes persist:
-# - /app/config/
-# - /app/superbrain.db
-```
-
----
-
-## API Key Management
-
-### Setting Up Groq
-1. Get API key: https://groq.com/
-2. Store in `config/.api_keys`:
-   ```
-   GROQ_API_KEY=gsk_xxxxx
-   ```
-3. Restart backend
-4. Verify: Test from `/status` endpoint
-
-### Setting Up Gemini
-1. Get API key: https://makersuite.google.com/app/apikey
-2. Store in `config/.api_keys`:
-   ```
-   GEMINI_API_KEY=AIzaSyxxxxx
-   ```
-3. Restart backend
-4. Verify: Test from AI Provider screen in app
-
-### Setting Up OpenRouter
-1. Get API key: https://openrouter.ai/keys
-2. Store in `config/.api_keys`:
-   ```
-   OPENROUTER_API_KEY=sk-or-xxxxx
-   ```
-3. Backend auto-discovers free models every 6 hours
-4. Verify: Check `config/openrouter_free_models.json`
-
-### Setting Up Ollama (Local, Optional)
-1. Install: https://ollama.ai/
-2. Pull model: `ollama pull mistral`
-3. Backend auto-detects on `localhost:11434`
-4. Used as fallback when cloud providers exhausted
-
----
-
-## Common Issues & Solutions
-
-| Issue | Cause | Solution |
-|-------|-------|----------|
-| "Invalid API key" | Sync code wrong | Check console on backend startup |
-| Analysis times out | No AI provider available | Check API keys in `config/.api_keys` |
-| Mobile can't connect | Wrong API URL | Verify IP (not localhost from phone) |
-| High memory usage | Temp files not cleaned | Implement cleanup in `backend/reset.py` |
-| Slow searches | No indices on category | Indices already exist; check query |
-| Rate limit errors | Too many requests | Wait 30 min or try different provider |
-| Database locked | Concurrent writes | SQLite WAL mode handles this |
-
----
-
-## File Permissions & Paths
-
-```bash
-# Backend directory structure
-backend/
-├── config/
-│   ├── .api_keys           (readable: app only, writable: app)
-│   ├── model_rankings.json (readable/writable: app)
-│   └── openrouter_free_models.json (readable/writable: app)
+# Technical Reference
+
+Implementation details, repository layout, authentication, notifications, and the complete HTTP API reference for SuperBrain.
+
+## Repository layout
+
+```text
+superbrain/
+├── backend/
+│   ├── start.py                  # Interactive setup wizard & server launcher
+│   ├── reset.py                  # Selective reset / clean utility
+│   ├── api.py                    # FastAPI REST API + queue worker
+│   ├── main.py                   # Analysis orchestrator (parallel processing)
+│   ├── core/
+│   │   ├── model_router.py       # Multi-provider AI router with EMA ranking
+│   │   ├── opencode.py           # OpenCode provider: model list, saved choice, requests
+│   │   ├── database.py           # SQLite (WAL): posts, queue, collections, group_jobs, share_links, deleted_log
+│   │   ├── link_checker.py       # URL validator (Instagram / YouTube / web)
+│   │   ├── url_guard.py          # Blocks outbound downloads from private network addresses
+│   │   ├── thumbnails.py         # Small copies of thumbnails for groups and /library
+│   │   ├── process_lock.py       # Locks between server processes
+│   │   ├── parent_watch.py       # Stops an analysis if its server process dies
+│   │   ├── token_file.py         # Shared Access Token file reader/writer
+│   │   └── category_manager.py   # Category normalization & deduplication
+│   ├── groups/                   # Peer-hosted groups (SQLite groups.db)
+│   │   ├── config.py             # Server key, name, public address, daily limit
+│   │   ├── records.py            # Ed25519 keys, signatures, record validation
+│   │   ├── links.py              # Offline link IDs and URL checks
+│   │   ├── state.py              # Pure group state from signed records
+│   │   ├── store.py              # groups.db storage, views, blobs, rate limits
+│   │   ├── images.py             # Group photo and thumbnail encoding
+│   │   ├── net.py                # Signed requests to other hosts
+│   │   ├── sync.py               # Copying records and blobs between hosts
+│   │   ├── analysis.py           # Summaries for shared links via the local queue
+│   │   └── routes.py             # /g/v1, /i, and /host endpoints
+│   ├── analyzers/
+│   │   ├── visual_analyze.py     # Vision analysis (frame extraction + AI)
+│   │   ├── audio_transcribe.py   # Groq Whisper → local Whisper fallback
+│   │   ├── music_identifier.py   # Shazamio multi-segment recognition
+│   │   ├── text_analyzer.py      # Caption / metadata AI analysis
+│   │   ├── caption.py            # Instagram caption extractor
+│   │   ├── youtube_analyzer.py   # Gemini native YouTube understanding
+│   │   └── webpage_analyzer.py   # Multi-strategy web scraper + AI summary
+│   ├── instagram/
+│   │   ├── instagram_downloader.py  # Instaloader engine (auth/anonymous)
+│   │   └── instagram_login.py       # One-time session setup with 2FA
+│   ├── scripts/
+│   │   └── check_api.py          # Manual probe against a running server
+│   ├── utils/
+│   │   ├── db_stats.py           # Database statistics
+│   │   └── manage_token.py       # API token management
+│   ├── config/
+│   │   ├── .api_keys.example     # Template for API keys
+│   │   ├── openrouter_free_models.json
+│   │   └── model_rankings.json   # Persisted provider performance data
+│   ├── tests/
+│   ├── Dockerfile                # Multi-stage Python 3.12 image
+│   ├── docker-compose.yml        # Source build compose config (service: superbrain-api)
+│   └── requirements.txt
 │
-├── temp/                   (writable: app)
-│   └── [audio/video files] (temp, auto-cleaned)
+├── shared/
+│   ├── group_records.json        # Example signed records tested by server and Android
+│   ├── link_ids.json             # Example links that all parts must give the same ID
+│   └── make_group_records.py     # Generator for group_records.json
 │
-└── superbrain.db           (readable/writable: app)
-
-# Permissions
-config/.api_keys:           600 (-rw-------)  # Secrets only
-config/*.json:              644 (-rw-r--r--)
-temp/:                      755 (drwxr-xr-x)
-superbrain.db:              644 (-rw-r--r--)
+├── superbrain-app/               # React Native (Expo SDK 54)
+│   ├── App.tsx                   # Navigation + notification handlers
+│   ├── scripts/
+│   │   └── check-link-ids.mjs    # Verifies JS link IDs against shared/link_ids.json
+│   ├── src/
+│   │   ├── screens/              # 20 screens (personal, settings, and Groups)
+│   │   ├── services/             # api.ts, localDb.ts, groups.ts, groupApi.ts, nativeOutbox.ts, etc.
+│   │   ├── components/           # BottomNav, ConfirmDialog, CustomToast, GroupAvatar, OpenCodeSettings, QrCode, UILibrary
+│   │   ├── constants/            # categories.ts, icons.ts
+│   │   ├── types/index.ts
+│   │   └── theme/                # index.ts, colors.ts
+│   └── android/                  # Hand-maintained Gradle project (do not run expo prebuild)
+│       └── app/src/main/java/com/superbrain/mobile/outbox/
+│
+├── superbrain-cli/               # Local launcher built from backend/ (no npm package for this fork)
+│   ├── bin/superbrain.js
+│   └── scripts/build.js
+│
+└── superbrain-extension/         # Browser extension
 ```
 
----
+## Authentication
 
-## Contribution Guidelines
+Personal and server-owner endpoints use an 8-character alphanumeric **Access Token** stored in `TOKEN_FILE` (default: `backend/token.txt`, or `/app/config/token.txt` in Docker).
 
-### Adding Features
-1. Create feature branch: `git checkout -b feature/name`
-2. Update API version in comments
-3. Add tests to `tests/` directory
-4. Update `CODEBASE_AUDIT.md` with changes
-5. Submit PR with description
+- Pass the token in the `X-API-Key` header (or as the `?token=` query parameter).
+- `verify_token()` compares the token in constant time using `secrets.compare_digest` against `current_token()`, which re-reads `TOKEN_FILE` so token resets take effect across all worker processes.
+- `POST /reset/api-token` generates a new token and atomically replaces `TOKEN_FILE`.
+- `GET /connect-info` is unauthenticated and returns only `{url, version, name}`. It never returns the Access Token.
+- `POST /connect` is deprecated and returns `410 Gone`.
 
-### Code Style
-- **Backend**: PEP 8, use type hints
-- **Frontend**: ESLint (configured in biome.json)
-- **Commits**: Descriptive messages
+Group protocol routes (`/g/v1/*`) use Ed25519 request and response signatures (`X-SB-Key`, `X-SB-Time`, `X-SB-Sign`) instead of the Access Token. See [GROUPS_PROTOCOL.md](GROUPS_PROTOCOL.md).
 
-### Testing Before PR
+## Environment variables
+
+| Variable | Default | Purpose |
+|---|---|---|
+| `DATABASE_PATH` | `backend/superbrain.db` | Path to library SQLite database (`/app/data/superbrain.db` in Docker) |
+| `GROUPS_DB_PATH` | `<db dir>/groups.db` | Path to groups SQLite database |
+| `TOKEN_FILE` | `backend/token.txt` | Path to shared Access Token file (`/app/config/token.txt` in Docker) |
+| `GROUPS_KEY_FILE` | `backend/config/server.key` | Ed25519 server identity key for Groups |
+| `PUBLIC_ADDRESS_FILE` | `backend/config/public_address` | Public URL written by `start.py` when a tunnel opens |
+| `GROUPS_ALLOW_LOCAL` | unset | Set to `1` to allow group hosts to contact private/local addresses (for testing) |
+| `ALLOWED_ORIGINS` | empty (`*`) | Comma-separated CORS origins |
+| `WORKERS` | `2` (Dockerfile) / `4` (Compose) | Uvicorn worker count |
+| `GROQ_API_KEY` | — | Groq API key (also loaded from `config/.api_keys`) |
+| `GEMINI_API_KEY` | — | Gemini API key (`GOOGLE_API_KEY` accepted as fallback alias) |
+| `OPENROUTER_API_KEY` | — | OpenRouter API key |
+| `OPENROUTER_BASE_URL` | `https://openrouter.ai/api/v1` | Override OpenRouter base URL |
+| `OPENROUTER_MODEL_OVERRIDE` | — | Override OpenRouter model selection |
+| `OPENCODE_API_KEY` | — | OpenCode API key (Zen or Go; choose a model in the app before use) |
+| `INSTAGRAM_USERNAME` | — | Optional Instagram account username |
+| `INSTAGRAM_PASSWORD` | — | Optional Instagram account password |
+
+The app reads `EXPO_PUBLIC_API_URL` if set; otherwise `superbrain-app/src/services/api.ts` falls back to `http://localhost:5000` until configured in Settings.
+
+> Note: `backend/config_settings.py` exists in the repository but is not imported by `api.py`.
+
+## Complete HTTP API reference
+
+Interactive docs are also served at `http://localhost:5000/docs` (Swagger UI) and `/redoc`.
+
+### Public & health
+
+| Method | Endpoint | Auth | Description |
+|---|---|---|---|
+| `GET` | `/` | No | API info and metadata |
+| `GET` | `/ping` | No | Lightweight liveness check (no DB) |
+| `GET` | `/status` | No | Server online status and version |
+| `GET` | `/connect-info` | No | `{url, version, name}` for QR setup (never returns the Access Token) |
+| `POST` | `/connect` | No | Deprecated; returns `410 Gone` |
+| `GET` | `/health` | `X-API-Key` | Health check with database connectivity and document count |
+| `GET` | `/router-status` | `X-API-Key` | Live ModelRouter rankings, EMA latency, cooldowns, and fallback order |
+
+### Analysis & retrieval
+
+Posts analyzed only for a group (`in_library = 0`) are excluded from lists, search, stats, and export.
+
+| Method | Endpoint | Auth | Description |
+|---|---|---|---|
+| `POST` | `/analyze` | `X-API-Key` | Analyze `{url, force?, wait?}`. With `"wait": false`, queues and responds immediately. Private/local URLs are refused. Response includes `X-SuperBrain-Shortcode`, `X-SuperBrain-Save-State`, and `X-SuperBrain-Already-Saved` headers |
+| `GET` | `/analysis-status/{shortcode}` | `X-API-Key` | Returns `complete`, `processing`, `queued`, `retry`, or `not_found` (with `authoritative: true` when dropped) |
+| `GET` | `/caption` | `X-API-Key` | Extract Instagram caption and metadata (`?url=...`) |
+| `GET` | `/cache/{shortcode}` | `X-API-Key` | Retrieve a cached analysis |
+| `GET` | `/recent` | `X-API-Key` | List recent analyses (`limit` 1–1000 default 50, `offset` default 0) |
+| `GET` | `/sync` | `X-API-Key` | Delta sync (`since` ISO timestamp, `limit` 1–1000 default 500, `offset` default 0) |
+| `GET` | `/sync/deleted` | `X-API-Key` | Posts deleted after `since` ISO timestamp |
+| `GET` | `/stats` | `X-API-Key` | Database statistics |
+| `GET` | `/categories` | `X-API-Key` | All categories with post counts |
+| `GET` | `/category/{category}` | `X-API-Key` | Posts in a category (`limit` 1–100 default 20) |
+| `GET` | `/search` | `X-API-Key` | Search by comma-separated tags (`tags`, `limit` 1–100 default 20) |
+| `PUT` | `/post/{shortcode}` | `X-API-Key` | Update post fields (`category`, `title`, `summary`) |
+| `DELETE` | `/post/{shortcode}` | `X-API-Key` | Soft-delete a post and stop any active analysis for it |
+| `POST` | `/library` | `X-API-Key` | Save a group post to the personal library without re-running AI |
+
+### Queue
+
+| Method | Endpoint | Auth | Description |
+|---|---|---|---|
+| `GET` | `/queue-status` | `X-API-Key` | Currently processing items, waiting queue, and available slots (`max_concurrent = 1`) |
+| `GET` | `/queue/retry` | `X-API-Key` | Items scheduled for automatic retry |
+| `POST` | `/queue/retry/flush` | `X-API-Key` | Promote retry items back to the active queue |
+| `DELETE` | `/queue/{shortcode}` | `X-API-Key` | Remove a queued, processing, or retry item (stops active analysis) |
+
+### Collections
+
+| Method | Endpoint | Auth | Description |
+|---|---|---|---|
+| `GET` | `/collections` | `X-API-Key` | List all collections |
+| `POST` | `/collections` | `X-API-Key` | Create or update a collection |
+| `PUT` | `/collections/{collection_id}/posts` | `X-API-Key` | Replace a collection's `post_ids` list |
+| `DELETE` | `/collections/{collection_id}` | `X-API-Key` | Delete a collection |
+
+### Settings, import/export, and reset
+
+| Method | Endpoint | Auth | Description |
+|---|---|---|---|
+| `GET` | `/settings/ai-providers` | `X-API-Key` | List configured AI providers |
+| `POST` | `/settings/ai-providers` | `X-API-Key` | Set an AI provider API key |
+| `DELETE` | `/settings/ai-providers/{provider}` | `X-API-Key` | Delete an AI provider API key |
+| `GET` | `/settings/opencode` | `X-API-Key` | OpenCode catalog and current selection (`?plan=zen\|go`, `?refresh=true`) |
+| `PUT` | `/settings/opencode` | `X-API-Key` | Choose OpenCode plan, text/vision models, and thinking levels (`text_effort`, `vision_effort`) |
+| `GET` | `/settings/instagram` | `X-API-Key` | Get Instagram login status |
+| `POST` | `/settings/instagram` | `X-API-Key` | Save Instagram credentials or session ID |
+| `DELETE` | `/settings/instagram` | `X-API-Key` | Remove Instagram credentials |
+| `GET` | `/export` | `X-API-Key` | Export library (`limit` 1–50000 default 10000, `offset` default 0, `format=json\|zip`) |
+| `POST` | `/import` | `X-API-Key` | Import JSON payload (`mode=merge\|replace`) |
+| `POST` | `/import/file` | `X-API-Key` | Import JSON or ZIP file upload (`mode=merge\|replace`) |
+| `POST` | `/reset/api-token` | `X-API-Key` | Generate a new Access Token in `TOKEN_FILE` |
+| `POST` | `/reset/database` | `X-API-Key` | Delete all database data (body must confirm `DELETE_ALL`) |
+
+### Groups (server owner routes)
+
+| Method | Endpoint | Auth | Description |
+|---|---|---|---|
+| `GET` | `/host` | `X-API-Key` | Server ID, name, address, daily limit, and hosted groups |
+| `PUT` | `/host` | `X-API-Key` | Update name, address (empty/null reverts to tunnel address), or `daily_limit` (0–1000) |
+| `POST` | `/host/proof` | `X-API-Key` | Sign proof for a member's `host` record (`{group, person}`) |
+| `PUT` | `/host/groups/{gid}` | `X-API-Key` | Start hosting a group |
+| `DELETE` | `/host/groups/{gid}` | `X-API-Key` | Push pending records to peers and remove local group data (`?force=1` skips peer check) |
+
+### Groups (protocol routes)
+
+Full contract: [GROUPS_PROTOCOL.md](GROUPS_PROTOCOL.md).
+
+| Method | Endpoint | Auth | Description |
+|---|---|---|---|
+| `GET` | `/g/v1` | None | `{id, name, protocol: 1, time}` |
+| `GET` | `/g/v1/blobs/{name}` | None | WebP blob by SHA-256 hash |
+| `GET` | `/i` | None | Invite landing page (fragment stays client-side) |
+| `POST` | `/g/v1/preview` | Ed25519 (invite key) | Preview group metadata and hosts |
+| `POST` | `/g/v1/records` | Ed25519 | Submit 1–50 signed records |
+| `PUT` | `/g/v1/blobs` | Ed25519 | Upload a group picture or thumbnail |
+| `POST` | `/g/v1/changes` | Ed25519 | Multi-host incremental sync for the phone app |
+| `POST` | `/g/v1/sync` | Ed25519 (peer host) | Host-to-host replication (long poll up to 25 s) |
+
+## Queue and analysis behavior
+
+- `max_concurrent = 1` per server; additional requests are queued in `processing_queue`.
+- Each analysis has a 20-minute timeout (`ANALYSIS_LIMIT = 20 * 60`).
+- Failed queued items retry in 1 hour, up to `MAX_ATTEMPTS = 3` total attempts before being dropped.
+- A parent-process watcher (`core/parent_watch.py`) stops child analyses if the parent server dies; deleting a post or queue entry kills the active analysis process.
+- Instagram image, speech, music, and text analysis run in parallel.
+
+## Notifications
+
+SuperBrain uses Android notification channels (`superbrain-app/src/services/notificationService.ts` and native `outbox/Notices.kt`).
+
+### Watch Later
+
+Adding a post to the **Watch Later** collection triggers:
+
+| Notification | When | Channel / details |
+|---|---|---|
+| Instant confirmation | Immediately | `watch-later-urgent` |
+| Daily reminder | Once per day, deterministic slot per post (8:00 AM – 9:30 PM, 28 half-hour slots) | `watch-later` |
+| Urgent morning alert | 9:00–9:14 AM | `watch-later-urgent`, for deadline-sensitive content |
+
+Reminders include a **Mark as Watched** action button to remove the post from Watch Later and cancel future reminders.
+
+### Other collections
+
+Saving to a non-Watch Later collection posts a confirmation on the `analysis-complete` channel.
+
+### Groups
+
+| Notification | When |
+|---|---|
+| Saved to a group | After a one-tap share from the Android share sheet, with an **Undo** button |
+| New posts and requests | Checked in the background roughly every 15 minutes (via WorkManager, without Firebase) |
+
+Each group can be muted on its detail screen.
+
+## AI Model Router
+
+`backend/core/model_router.py` selects models using an exponential moving average (`EMA_ALPHA = 0.3`) of response latency:
+
+- **Text fallback:** Groq → Gemini → OpenRouter → Ollama
+- **Vision fallback:** Gemini → Groq → OpenRouter → Ollama
+- **OpenCode:** When a model is selected for text or vision, it is tried first (`OPENCODE_BASE_PRIORITY = -100`) and falls back to the chain above. If a chosen text model fails, the chosen image model writes the summary before falling back further.
+- **Cooldowns:** `300 s` (5 min) on generic errors; `1800 s` (30 min) on HTTP 429 rate limits.
+- **Dynamic discovery:** OpenRouter free models refresh every 6 hours into `config/openrouter_free_models.json`. They are scored by context length, capabilities, recency and provider trust.
+- **Persistence:** Rankings persist in `config/model_rankings.json`.
+
+## Adding an analyzer
+
+1. Create `backend/analyzers/<name>_analyzer.py` returning structured output and calling `get_router()` from `core.model_router`.
+2. Wire it into `backend/main.py` and the URL routing logic in `backend/core/link_checker.py` (plus `backend/groups/links.py`, `superbrain-app/src/services/linkId.ts`, and Android `LinkParser.kt` if it introduces a new link ID format; update `shared/link_ids.json`).
+3. Handle it in `POST /analyze` inside `backend/api.py`.
+
+## Development checks and tests
+
+Backend tests (run one file at a time; `tests/test_db.py` contains no tests so exit code 5 there is expected; skip `backend/test_backend.py`, which requires a live server):
+
 ```bash
-# Backend
 cd backend
-python -m pytest tests/
-
-# Frontend
-cd superbrain-app
-npm run lint  # Biome lint check
-npm run format  # Biome format
+.venv/bin/python -m pytest tests/test_group_state.py -q
 ```
 
----
+Frontend type check and link ID vectors:
 
-## Version Information
-
-| Component | Version | Release |
-|-----------|---------|---------|
-| Python | 3.11+ | 2024 |
-| FastAPI | 0.111+ | 2025 |
-| React Native | 0.81.5 | 2025 |
-| Expo SDK | 54 | 2025 |
-| Docker | 20.10+ | Any |
-
----
-
-## Support & Debugging Resources
-
-**GitHub Issues**: https://github.com/sidinsearch/superbrain/issues
-
-**Key Logs to Collect**:
 ```bash
-# Backend startup log
-docker logs superbrain-backend > backend.log
-
-# Frontend error (React Native)
-npm start  # Check terminal output
-
-# Database state
-sqlite3 superbrain.db ".schema"
-
-# API test
-curl -H "X-API-Key: TOKEN" \
-     -d '{"url":"https://instagram.com/p/..."}' \
-     -H "Content-Type: application/json" \
-     -X POST http://localhost:5000/analyze
+cd superbrain-app
+npx tsc --noEmit
+node scripts/check-link-ids.mjs
 ```
 
+Android unit tests and release APK (JDK 17):
+
+```bash
+cd superbrain-app/android
+./gradlew :app:testDebugUnitTest :app:assembleRelease
+```
+
+Formatting/linting for the app uses Biome (`npx biome check`). `superbrain-app/package.json` does not define `lint` or `test` scripts.
+
+## Related documentation
+
+- [QUICKSTART.md](QUICKSTART.md)
+- [DEPLOYMENT.md](DEPLOYMENT.md)
+- [GROUPS_DESIGN.md](GROUPS_DESIGN.md)
+- [GROUPS_PROTOCOL.md](GROUPS_PROTOCOL.md)
+- [CODEMAPS/INDEX.md](CODEMAPS/INDEX.md)
+- [ARCHITECTURE_DIAGRAMS.md](ARCHITECTURE_DIAGRAMS.md)

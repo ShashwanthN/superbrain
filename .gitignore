@@ -93,3 +93,7 @@ backend/groups.db
 backend/groups.db-shm
 backend/groups.db-wal
 backend/groups-locks/
+
+# Local agent notes
+CLAUDE.md
+.gbrain-source

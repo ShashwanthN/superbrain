@@ -49,7 +49,7 @@ superbrain/
 ├── superbrain-app/           # React Native (Expo) Mobile App
 │   ├── src/
 │   │   ├── services/         # API, SQLite, Groups, and outbox services
-│   │   │   ├── api.ts        # Main API service (966 lines)
+│   │   │   ├── api.ts        # Main API service (978 lines)
 │   │   │   ├── collections.ts # Collections management
 │   │   │   ├── groups.ts     # Identity, profile, create, join, host, leave
 │   │   │   ├── groupApi.ts   # /g/v1 client via nativeOutbox
@@ -111,7 +111,7 @@ superbrain/
 │   └── package.json
 │
 ├── backend/                  # Python FastAPI Backend
-│   ├── api.py                # FastAPI endpoints (2433 lines)
+│   ├── api.py                # FastAPI endpoints (2457 lines)
 │   ├── main.py               # Content analysis orchestrator
 │   ├── start.py              # Setup wizard, tunnel, writes config/public_address
 │   ├── reset.py              # Reset / clean utility
@@ -148,6 +148,8 @@ superbrain/
 │   ├── instagram/            # Instagram integration
 │   │   ├── instagram_downloader.py
 │   │   └── instagram_login.py
+│   ├── scripts/
+│   │   └── check_api.py      # Manual probe against a running server
 │   ├── utils/                # Utility scripts
 │   ├── tests/                # Backend tests
 │   └── requirements.txt
@@ -234,7 +236,7 @@ User Input / Share
 - **sqlite3** (stdlib) - Local SQLite databases (`superbrain.db`, `groups.db`)
 - **cryptography** - Ed25519 signatures for groups
 - **Pillow** - Image validation and WebP encoding
-- **instaloader** - Instagram content download
+- **instaloader** & **instagrapi** - Instagram content download
 - **pydantic** - Data validation
 
 ## Related Documentation
@@ -244,3 +246,4 @@ User Input / Share
 - [Database Schema](DATABASE.md)
 - [Groups Design](../GROUPS_DESIGN.md)
 - [Groups Protocol](../GROUPS_PROTOCOL.md)
+- [Docs Index](../README.md)

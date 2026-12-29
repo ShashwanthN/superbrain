@@ -1,6 +1,7 @@
 {
-  "name": "@sidinsearch/superbrain-server",
-  "version": "2.0.4",
+  "name": "superbrain-server",
+  "version": "2.1.0",
+  "private": true,
   "description": "1-Line Auto-Installer and Server Execution wrapper for SuperBrain",
   "bin": {
     "superbrain-server": "bin/superbrain.js"
@@ -12,16 +13,12 @@
     "superbrain",
     "server"
   ],
-  "repository": "https://github.com/sidinsearch/superbrain.git",
-  "homepage": "https://github.com/sidinsearch/superbrain#readme",
-  "author": "sidinsearch",
-  "license": "MIT",
+  "repository": "https://github.com/ShashwanthN/superbrain.git",
+  "homepage": "https://github.com/ShashwanthN/superbrain#readme",
+  "author": "sidinsearch and SuperBrain contributors",
+  "license": "AGPL-3.0-only",
   "files": [
     "bin/",
     "payload/"
-  ],
-  "publishConfig": {
-    "access": "public",
-    "registry": "https://npm.pkg.github.com"
-  }
+  ]
 }

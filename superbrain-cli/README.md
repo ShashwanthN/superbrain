@@ -14,18 +14,18 @@ A self-hosted AI-powered second brain for Android - save Instagram posts, YouTub
 
 ## Install and Run
 
-1. **Recommended** (No Global Install)
+This fork publishes no npm package. Run the launcher from a clone of this repository:
 
-   ```bash
-   npx -y superbrain-server@latest
-   ```
+```bash
+git clone https://github.com/ShashwanthN/superbrain.git
+cd superbrain/superbrain-cli
+npm run build
+node bin/superbrain.js
+```
 
-2. **Global Install**
+`npm run build` copies the server files from `backend/` into `superbrain-cli/payload/`. The launcher then unpacks `payload/` into `~/.superbrain-server`, sets up Python, and starts the server.
 
-   ```bash
-   npm install -g superbrain-server
-   superbrain-server
-   ```
+> **Note:** The npm packages `superbrain-server` and `@sidinsearch/superbrain-server` belong to upstream ([sidinsearch/superbrain](https://github.com/sidinsearch/superbrain)) and contain upstream's server, without this fork's features. Do not use them for this fork.
 
 ## What It Does on First Run
 
@@ -45,27 +45,27 @@ A self-hosted AI-powered second brain for Android - save Instagram posts, YouTub
 
 ## Commands
 
+Run these from `superbrain-cli/` after `npm run build`:
+
 ```bash
 # Start server
-superbrain-server
+node bin/superbrain.js
 
 # Show connection QR code & running server info
-superbrain-server status
-
-# Update the backend components
-superbrain-server update
+node bin/superbrain.js status
 
 # Configure Ngrok tunnel
-superbrain-server ngrok
+node bin/superbrain.js ngrok
 
 # Open interactive reset menu
-superbrain-server reset
+node bin/superbrain.js reset
 
 # Full reset (destructive)
-superbrain-server reset --all
-```
+node bin/superbrain.js reset --all
 
-> **Tip:** You can also run all of these via `npx -y superbrain-server@latest <command>`
+# Show help
+node bin/superbrain.js --help
+```
 
 ## Default Runtime Location
 
@@ -106,10 +106,11 @@ Use the generated HTTPS URL in the app's Settings.
 
 ## Links
 
-- **GitHub Repository**: [sidinsearch/superbrain](https://github.com/sidinsearch/superbrain)
-- **Main Project Docs**: [README](https://github.com/sidinsearch/superbrain#readme)
-- **NPM Package**: [superbrain-server](https://www.npmjs.com/package/superbrain-server)
+- **GitHub Repository**: [ShashwanthN/superbrain](https://github.com/ShashwanthN/superbrain)
+- **Main Project Docs**: [README](https://github.com/ShashwanthN/superbrain#readme)
+- **Upstream**: [sidinsearch/superbrain](https://github.com/sidinsearch/superbrain)
+- **npm packages (upstream only)**: [superbrain-server](https://www.npmjs.com/package/superbrain-server), [@sidinsearch/superbrain-server](https://www.npmjs.com/package/@sidinsearch/superbrain-server)
 
 ## License
 
-MIT (CLI wrapper)
+AGPL-3.0-only. This CLI wrapper is part of SuperBrain, a fork of [sidinsearch/superbrain](https://github.com/sidinsearch/superbrain).

@@ -157,4 +157,4 @@ The extension uses the same dark theme and color palette as the SuperBrain mobil
 
 ## License
 
-This extension is part of the SuperBrain project and is licensed under AGPL-3.0.
+This extension is part of the SuperBrain project and is licensed under AGPL-3.0-only. The source is at [ShashwanthN/superbrain](https://github.com/ShashwanthN/superbrain). This fork is based on [sidinsearch/superbrain](https://github.com/sidinsearch/superbrain).

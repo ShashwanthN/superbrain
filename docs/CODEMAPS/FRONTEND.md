@@ -48,7 +48,7 @@ On Android, the Kotlin outbox holds the person's Ed25519 key, signs and verifies
 
 | Module | Purpose | Exports |
 |--------|---------|---------|
-| `api.ts` | Main API communication with backend | ApiService - REST client including `/host` and `/library` (966 lines) |
+| `api.ts` | Main API communication with backend | ApiService - REST client including `/host` and `/library` (978 lines) |
 | `collections.ts` | Collections management | CRUD operations for saved posts |
 | `notificationService.ts` | Notifications | Local Watch Later and group notification handling |
 | `postsCache.ts` | Local posts | Post cache on top of `localDb.ts`. On Android the native outbox does the sending; its own queue then only tracks what is being analysed |
@@ -125,16 +125,12 @@ On Android, the Kotlin outbox holds the person's Ed25519 key, signs and verifies
 ### Connection & Authentication
 
 ```typescript
-// Connect using sync code (from server console)
-connectWithSyncCode(syncCode: string): Promise<{ success: boolean; api_token?: string; sync_code?: string; error?: string }>
-
-// Token management
+// Token & server URL management
 setApiToken(token: string): Promise<void>
 getApiToken(): Promise<string | null>
-setSyncCode(syncCode: string): Promise<void>
-getSyncCode(): Promise<string | null>
 setApiUrl(url: string): Promise<void>
 getBaseUrl(): Promise<string>
+clearServerConfig(): Promise<void>
 
 // Connection testing
 testConnection(): Promise<boolean>
@@ -233,8 +229,20 @@ deleteInstagramCredentials(): Promise<any>
 
 // Reset Operations
 resetApiToken(): Promise<{ success: boolean; new_token: string; message: string }>
-resetSyncCode(): Promise<{ success: boolean; sync_code: string; message: string }>
 resetDatabase(): Promise<{ success: boolean; deleted_count: number; message: string }>
+
+// OpenCode & Queue
+getOpenCodeSettings(plan?: OpenCodePlan, refresh?: boolean): Promise<OpenCodeSettings>
+setOpenCodeSettings(settings: ...): Promise<any>
+removeQueueItem(shortcode: string): Promise<void>
+
+// Groups hosting (owner server)
+getHostInfo(timeoutMs?: number): Promise<ServerHostInfo>
+updateHostInfo(patch: { name?: string; address?: string | null; daily_limit?: number }): Promise<ServerHostInfo>
+getHostProof(group: string, person: string): Promise<ServerHostProof>
+startHostingGroup(groupId: string, records: any[], peers: Array<{ id: string; address: string }>): Promise<void>
+stopHostingGroup(groupId: string, force?: boolean): Promise<void>
+addToLibrary(payload: AddToLibraryRequest): Promise<AddToLibraryResponse>
 ```
 
 ### Import/Export
@@ -264,9 +272,9 @@ getStats(): Promise<DatabaseStats | null>
 ## Configuration
 
 ### API Configuration
-- Default URL: `http://192.168.31.205:5000` (configurable)
-- Authentication: `X-API-Key` header or Sync Code
-- Token stored in AsyncStorage
+- Default URL: `process.env.EXPO_PUBLIC_API_URL || 'http://localhost:5000'` until configured in Settings
+- Authentication: `X-API-Key` header (8-character alphanumeric Access Token)
+- Token stored in AsyncStorage (and copied to Android Keystore-backed native outbox)
 
 ### Key Dependencies
 ```json

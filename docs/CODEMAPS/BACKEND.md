@@ -11,7 +11,7 @@
 ├────────────────────────────────────────────────────────────────────────────┤
 │                                                                            │
 │  ┌────────────────────────────────────────────────────────────────────┐   │
-│  │                    API Endpoints (api.py - 2433 lines)             │   │
+│  │                    API Endpoints (api.py - 2457 lines)             │   │
 │  │  /connect  /analyze  /caption  /cache  /recent  /stats  /collections│   │
 │  │  /queue  /post  /settings  /import  /export  /reset  /library       │   │
 │  │  + groups/routes.py: /host/*  /g/v1/*  /i                          │   │
@@ -46,7 +46,7 @@
 
 | Module | Purpose | Location |
 |--------|---------|----------|
-| `api.py` | FastAPI REST endpoints (43 routes) + queue worker | Root (2433 lines) |
+| `api.py` | FastAPI REST endpoints (43 routes) + queue worker | Root (2457 lines) |
 | `main.py` | Content analysis orchestrator | Root |
 | `database.py` | SQLite operations (`superbrain.db`) | `core/` |
 | `link_checker.py` | URL validation & type detection | `core/` |
@@ -106,7 +106,10 @@
 
 ```
 POST /connect
-  - Connect using access token / connection info (no auth required)
+  - Deprecated; returns 410 Gone
+
+GET /connect-info
+  - Unauthenticated: returns { url, version, name } (never returns the Access Token)
 
 POST /reset/api-token
   - Reset API token (requires auth)
@@ -122,18 +125,18 @@ POST /analyze
   - Body: { url: string, force?: boolean, wait?: boolean }
   - force keeps the old result until the new one is saved
   - wait: false queues the link and answers at once (202, or 200 if cached)
-  - Auth: X-API-Key header or sync code
+  - Auth: X-API-Key header
   - Returns: { success, cached, data, processing_time }
   - Status codes: 200 (success), 202 (queued for retry), 400 (error), 409 (already processing), 503 (queued)
 
 GET /caption
   - Quick caption fetch
   - Query: { url: string }
-  - Auth: X-API-Key header or sync code
+  - Auth: X-API-Key header
 
 GET /cache/{shortcode}
   - Check if post is cached
-  - Auth: X-API-Key header or sync code
+  - Auth: X-API-Key header
 ```
 
 ### Data Retrieval
@@ -141,7 +144,25 @@ GET /cache/{shortcode}
 ```
 GET /recent
   - Get recent analyses
-  - Query: limit (default: 10, max: 100)
+  - Query: limit (default: 50, max: 1000), offset (default: 0)
+  - Auth: X-API-Key header
+
+GET /sync
+  - Delta sync since ISO timestamp
+  - Query: since, limit (default: 500, max: 1000), offset (default: 0)
+  - Auth: X-API-Key header
+
+GET /sync/deleted
+  - Soft-deleted posts since ISO timestamp
+  - Query: since
+  - Auth: X-API-Key header
+
+GET /analysis-status/{shortcode}
+  - Returns complete, processing, queued, retry, or not_found (authoritative: true)
+  - Auth: X-API-Key header
+
+GET /router-status
+  - Live ModelRouter rankings, EMA latency, cooldowns, fallback order
   - Auth: X-API-Key header
 
 GET /stats
@@ -290,6 +311,14 @@ DELETE /settings/ai-providers/{provider}
   - Delete AI provider key
   - Auth: X-API-Key header
 
+GET /settings/opencode
+  - OpenCode catalog and current selection (?plan=zen|go, ?refresh=true)
+  - Auth: X-API-Key header
+
+PUT /settings/opencode
+  - Choose OpenCode plan, text/vision models, and thinking levels
+  - Auth: X-API-Key header
+
 GET /settings/instagram
   - Get Instagram credentials status
   - Auth: X-API-Key header
@@ -397,36 +426,34 @@ Download  Direct Analysis
 └─────────────────────────┘
 ```
 
-## Sync Code System
+## Access Token System
 
-The backend uses a sync code system for easy mobile app connection:
+Personal and owner routes authenticate with an 8-character alphanumeric Access Token:
 
-1. **Sync Code Generation**: 8-character alphanumeric code
-2. **Token Storage**: Stored in `sync_code.txt` as `api_token:sync_code`
-3. **Authentication**: Accepts both full API token and sync code
-4. **Connection Flow**:
-   - Server displays sync code on startup
-   - Mobile app sends sync code to `/connect` endpoint
-   - Server validates and returns API token
-   - App stores token for subsequent requests
+1. Stored in `TOKEN_FILE` (default `backend/token.txt`, or `/app/config/token.txt` in Docker).
+2. Read and written atomically via `core/token_file.py` with `ProcessLock` so multiple workers stay in sync.
+3. Sent in the `X-API-Key` header (or `?token=` query parameter) and compared with `secrets.compare_digest`.
+4. `POST /reset/api-token` replaces `TOKEN_FILE` across all server processes.
 
 ## Queue System
 
-- Background worker thread processes queue
-- Max 1 concurrent analysis
-- Retry queue for quota-exhausted items
-- Automatic retry after 24 hours (configurable)
-- Periodic retry-queue drain every ~2.5 minutes
+- Single leader queue worker across processes (`core/process_lock.py`)
+- `max_concurrent = 1`
+- `ANALYSIS_LIMIT = 20 * 60` seconds per analysis
+- Failed queued items retry after 1 hour, up to `MAX_ATTEMPTS = 3` total attempts
+- Retry-queue drain runs periodically
 
 ## Configuration
 
 ### Environment Variables
 - `DATABASE_PATH` - Path to `superbrain.db` (defaults to `backend/superbrain.db`)
 - `GROUPS_DB_PATH` - Path to `groups.db` (defaults to next to `superbrain.db`)
+- `TOKEN_FILE` - Path to Access Token file (defaults to `backend/token.txt`; `/app/config/token.txt` in Docker)
 - `GROUPS_KEY_FILE` - Path to Ed25519 server key (defaults to `backend/config/server.key`)
 - `PUBLIC_ADDRESS_FILE` - Path written by `start.py` with the tunnel's public URL (defaults to `backend/config/public_address`)
+- `ALLOWED_ORIGINS` - Comma-separated CORS origins (empty defaults to `*`)
 - `GROUPS_ALLOW_LOCAL=1` - Allows contacting private/local host addresses for testing
-- API keys via config / `.env`
+- API keys via config / `.env` (`GROQ_API_KEY`, `GEMINI_API_KEY`, `OPENROUTER_API_KEY`, `OPENCODE_API_KEY`)
 
 ### Key Dependencies
 ```
@@ -442,10 +469,9 @@ pydantic
 
 ## Authentication
 
-- Token-based authentication via `X-API-Key` header
-- Also accepts sync code directly as authentication
-- Token generated and stored in `sync_code.txt`
-- Token verified in `verify_token()` dependency
+- Token-based authentication via `X-API-Key` header (or `?token=` query parameter)
+- Token stored in `TOKEN_FILE` (`backend/token.txt` or `/app/config/token.txt` in Docker)
+- Verified in `verify_token()` using constant-time comparison against `current_token()`
 
 ## Related Areas
 
