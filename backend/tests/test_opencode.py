@@ -247,6 +247,41 @@ def test_settings_require_the_access_token(router):
     assert anonymous.put("/settings/opencode", json={"plan": "zen"}).status_code == 401
 
 
+def test_thinking_level_is_offered_saved_and_sent(client, router, server):
+    choice = {"plan": "zen", "text_model": "small", "vision_model": "big"}
+    assert client.put("/settings/opencode", json={**choice, "text_effort": "high"}).status_code == 200
+    data = client.get("/settings/opencode").json()
+    assert (data["text_effort"], data["vision_effort"]) == ("high", None)
+    assert data["models"][0]["effort"] == ["low", "high"]
+
+    router.generate_text("hi")
+    router.analyze_images("hi", ["aGk="])
+    thinking, light = (body for _, _, body in server.posts)
+    assert (thinking["reasoning_effort"], light["reasoning_effort"]) == ("high", "low")
+    assert thinking["max_tokens"] > light["max_tokens"] == opencode.MAX_OUTPUT_TOKENS
+
+    # An app that doesn't know levels keeps them, until it picks another model
+    client.put("/settings/opencode", json=choice)
+    assert client.get("/settings/opencode").json()["text_effort"] == "high"
+    client.put("/settings/opencode", json={**choice, "text_model": "text-only"})
+    assert client.get("/settings/opencode").json()["text_effort"] is None
+
+
+@pytest.mark.parametrize("model", ["small", None])
+def test_a_level_the_model_lacks_is_rejected(client, model):
+    body = {"plan": "zen", "text_model": model, "text_effort": "xhigh"}
+    assert client.put("/settings/opencode", json=body).status_code == 400
+
+
+def test_processes_keep_each_others_results(router, server):
+    router.set_opencode_models("zen", "text-only", "small")
+    images = model_router.ModelRouter()  # started before the text model failed
+    server.replies = [failure(402, "Insufficient balance"), failure(402, "Insufficient balance")]
+    router.generate_text("hi")
+    images.analyze_images("hi", ["aGk="])
+    assert "Insufficient balance" in router.get_opencode_errors()["text"]
+
+
 def test_choose_and_read_back(client):
     body = {"plan": "zen", "text_model": "small", "vision_model": "big"}
     assert client.put("/settings/opencode", json=body).status_code == 200

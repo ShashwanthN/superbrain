@@ -113,7 +113,18 @@ CREATE TABLE group_jobs (
 );
 ```
 
-### 5. Deleted Log Table
+### 5. Share Links Table
+
+Which post an Instagram share link (`instagram.com/share/…`) leads to, so that Instagram is asked only once.
+
+```sql
+CREATE TABLE share_links (
+    url  TEXT PRIMARY KEY,
+    post TEXT NOT NULL
+);
+```
+
+### 6. Deleted Log Table
 
 Tracks when personal posts are soft-deleted so the mobile app can sync deletions via `/sync/deleted`.
 

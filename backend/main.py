@@ -12,7 +12,8 @@ import subprocess
 import json
 import re
 import shutil
-from concurrent.futures import ThreadPoolExecutor, as_completed
+from concurrent.futures import ThreadPoolExecutor
+from importlib.util import find_spec
 import time
 
 # Import local modules
@@ -24,6 +25,9 @@ from analyzers.webpage_analyzer import analyze_webpage
 
 # Sentinel returned by run_*_analysis when the item has been queued for retry
 RETRY_SENTINEL = "__ENQUEUED_FOR_RETRY__"
+
+# Seconds. A reel without a known song would be searched for minutes.
+MUSIC_LIMIT = 60
 
 # Keywords that indicate a retryable quota / rate-limit failure
 _QUOTA_KEYWORDS = (
@@ -296,7 +300,7 @@ def auto_detect_category(summary_text, title, summary, tags):
     
     return "other"
 
-def run_script(script_name, args):
+def run_script(script_name, args, timeout=None):
     """Run a Python script and return success status"""
     try:
         # Use sys.executable to ensure same Python interpreter (virtual env)
@@ -306,12 +310,15 @@ def run_script(script_name, args):
         env = os.environ.copy()
         env['PYTHONIOENCODING'] = 'utf-8'
         
-        result = subprocess.run(cmd, capture_output=True, text=True, encoding='utf-8', errors='replace', env=env)
+        result = subprocess.run(cmd, capture_output=True, text=True, encoding='utf-8', errors='replace', env=env,
+                                timeout=timeout)
         return result.returncode == 0, result.stdout, result.stderr
+    except subprocess.TimeoutExpired:
+        return False, "", f"stopped after {timeout} s"
     except Exception as e:
         return False, "", str(e)
 
-def run_analysis_task(task_name, script_name, file_path, task_type="light"):
+def run_analysis_task(task_name, script_name, file_path, task_type="light", timeout=None):
     """
     Run a single analysis task (for parallel execution)
     
@@ -320,6 +327,7 @@ def run_analysis_task(task_name, script_name, file_path, task_type="light"):
         script_name: Python script to run
         file_path: Path to file to analyze
         task_type: "heavy" or "light" (for scheduling)
+        timeout: seconds before the task is stopped, if any
     
     Returns:
         dict with task results
@@ -327,7 +335,7 @@ def run_analysis_task(task_name, script_name, file_path, task_type="light"):
     start_time = time.time()
     print(f"  ⚡ Starting {task_name}: {Path(file_path).name}")
     
-    success, stdout, stderr = run_script(script_name, [str(file_path)])
+    success, stdout, stderr = run_script(script_name, [str(file_path)], timeout)
     
     elapsed = time.time() - start_time
     
@@ -737,9 +745,7 @@ def main():
     
     # Step 5: Run analyses with SMART PARALLEL PROCESSING
     print_section("🚀 Step 4: Running Parallel Analysis")
-    print("Strategy: Heavy tasks sequential, light tasks parallel")
-    print("Heavy: Visual (video processing), Audio (Whisper)")
-    print("Light: Music (Shazam), Text (metadata)")
+    print("Images, speech, music and text at the same time")
     
     results = {
         'visual': [],
@@ -748,90 +754,35 @@ def main():
         'text': []
     }
     
-    all_tasks = []
     analysis_start = time.time()
     
-    # === PHASE 1: Visual Analysis (HEAVY) - Run alone ===
-    if mp4_files or jpg_files:
-        print(f"\n🎬 Phase 1: Visual Analysis (Heavy Task)")
-        
-        for video in mp4_files:
-            result = run_analysis_task("Visual", 'analyzers/visual_analyze.py', str(video), "heavy")
-            if result['success']:
-                results['visual'].append({
-                    'file': result['file'],
-                    'type': 'video',
-                    'output': result['output']
-                })
-                print(_clean_visual(result['output'])[:600] + "\n")
-        
-        for img in jpg_files:
-            result = run_analysis_task("Visual", 'analyzers/visual_analyze.py', str(img), "heavy")
-            if result['success']:
-                results['visual'].append({
-                    'file': result['file'],
-                    'type': 'image',
-                    'output': result['output']
-                })
-                print(_clean_visual(result['output'])[:600] + "\n")
+    # Local models would compete for memory, so with Ollama installed the images
+    # go through one by one, together with the speech. Online models can take several.
+    heavy = ThreadPoolExecutor(max_workers=1)
+    images = heavy if find_spec("ollama") else ThreadPoolExecutor(max_workers=3)
+    light = ThreadPoolExecutor(max_workers=3)
     
-    # === PHASE 2: Audio Transcription (HEAVY) - Run alone ===
-    if mp3_files:
-        print(f"\n🎙️ Phase 2: Audio Transcription (Heavy Task)")
-        
-        for audio in mp3_files:
-            result = run_analysis_task("Audio", 'analyzers/audio_transcribe.py', str(audio), "heavy")
-            if result['success']:
-                results['audio_transcription'].append({
-                    'file': result['file'],
-                    'output': result['output']
-                })
-                print(_clean_audio(result['output'])[:600] + "\n")
-    
-    # === PHASE 3: Light tasks in PARALLEL ===
-    print(f"\n⚡ Phase 3: Light Tasks (Parallel Execution)")
-    
-    light_tasks = []
-    
-    # Add music identification tasks
+    tasks = []  # (kind, extra fields, future), in the order the summary lists them
+    for file, file_type in [(f, 'video') for f in mp4_files] + [(f, 'image') for f in jpg_files]:
+        tasks.append(('visual', {'type': file_type}, images.submit(
+            run_analysis_task, "Visual", 'analyzers/visual_analyze.py', str(file), "heavy")))
     for audio in mp3_files:
-        light_tasks.append(('music', 'analyzers/music_identifier.py', str(audio)))
-    
-    # Add text analysis tasks
+        tasks.append(('audio_transcription', {}, heavy.submit(
+            run_analysis_task, "Audio", 'analyzers/audio_transcribe.py', str(audio), "heavy")))
+        tasks.append(('music_identification', {}, light.submit(
+            run_analysis_task, "Music ID", 'analyzers/music_identifier.py', str(audio), "light", MUSIC_LIMIT)))
     for info_file in info_files:
-        light_tasks.append(('text', 'analyzers/text_analyzer.py', str(info_file)))
+        tasks.append(('text', {}, light.submit(
+            run_analysis_task, "Text", 'analyzers/text_analyzer.py', str(info_file), "light")))
     
-    if light_tasks:
-        # Run light tasks in parallel (max 3 concurrent)
-        with ThreadPoolExecutor(max_workers=3) as executor:
-            futures = {}
-            
-            for task_type, script, file_path in light_tasks:
-                task_name = "Music ID" if task_type == 'music' else "Text"
-                future = executor.submit(run_analysis_task, task_name, script, file_path, "light")
-                futures[future] = task_type
-            
-            # Collect results as they complete
-            for future in as_completed(futures):
-                task_type = futures[future]
-                result = future.result()
-                
-                if result['success']:
-                    if task_type == 'music':
-                        results['music_identification'].append({
-                            'file': result['file'],
-                            'output': result['output']
-                        })
-                    else:  # text
-                        results['text'].append({
-                            'file': result['file'],
-                            'output': result['output']
-                        })
-                    
-                    if task_type == 'music':
-                        print(result['output'][:400] + "\n")
-                    else:
-                        print(_clean_text(result['output'])[:600] + "\n")
+    clean = {'visual': _clean_visual, 'audio_transcription': _clean_audio, 'text': _clean_text}
+    for kind, extra, future in tasks:
+        result = future.result()
+        if result['success']:
+            results[kind].append({'file': result['file'], **extra, 'output': result['output']})
+            print(clean.get(kind, str)(result['output'])[:600] + "\n")
+    for pool in (heavy, images, light):
+        pool.shutdown()
     
     analysis_elapsed = time.time() - analysis_start
     print(f"\n⏱️  Total Analysis Time: {analysis_elapsed:.1f}s")

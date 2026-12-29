@@ -686,6 +686,7 @@ class ModelRouter:
                     "provider": "opencode",
                     "plan": settings["plan"],
                     "model_id": model_id,
+                    "effort": settings["effort"][settings["plan"]][task_type],
                     "type": task_type,
                     "base_priority": OPENCODE_BASE_PRIORITY,
                     "desc": f"[OpenCode {opencode.PLANS[settings['plan']]['name']}] {model_id}",
@@ -711,9 +712,13 @@ class ModelRouter:
             raise opencode.OpenCodeError("Add an OpenCode API key first", 401)
         return opencode.get_catalog(plan, api_key, refresh)
 
-    def set_opencode_models(self, plan: str, text_model: Optional[str], vision_model: Optional[str]):
-        """Save the plan and models to use. None turns OpenCode off for that task."""
-        opencode.save_settings(plan, text_model, vision_model)
+    def set_opencode_models(self, plan: str, text_model: Optional[str], vision_model: Optional[str],
+                            text_effort: Optional[str] = None, vision_effort: Optional[str] = None):
+        """
+        Save the plan, models and thinking levels to use. No model turns OpenCode
+        off for that task, no level picks a light one.
+        """
+        opencode.save_settings(plan, text_model, vision_model, text_effort, vision_effort)
         self._reset_opencode_state()
 
     def get_opencode_errors(self) -> Dict[str, Optional[str]]:
@@ -1007,10 +1012,20 @@ class ModelRouter:
         for key in MODELS_BY_KEY:
             self._state[key] = self._default_model_state(key)
 
-    def _save_state(self):
+    def _save_state(self, key: str):
+        """
+        Write one model's entry. The others on disk may be newer than ours:
+        the steps of an analysis run at the same time, each in its own process.
+        """
         try:
-            with open(RANKINGS_FILE, "w") as f:
-                json.dump(self._state, f, indent=2, default=str)
+            saved = json.loads(RANKINGS_FILE.read_text())
+        except (OSError, ValueError):
+            saved = dict(self._state)
+        try:
+            saved[key] = self._state[key]
+            tmp = RANKINGS_FILE.with_name(f"{RANKINGS_FILE.name}.{os.getpid()}.tmp")
+            tmp.write_text(json.dumps(saved, indent=2, default=str))
+            os.replace(tmp, RANKINGS_FILE)
         except Exception:
             pass
 
@@ -1110,7 +1125,7 @@ class ModelRouter:
             s["down_until"] = None
             s["last_used"] = datetime.utcnow().isoformat()
             s["last_error"] = None
-            self._save_state()
+            self._save_state(model_key)
 
     def _record_failure(self, model_key: str, error: str, status_code: int = 0):
         """
@@ -1133,7 +1148,7 @@ class ModelRouter:
             s["down_until"] = (
                 datetime.utcnow() + timedelta(seconds=cooldown)
             ).isoformat()
-            self._save_state()
+            self._save_state(model_key)
         print(
             f"  ⚠️  [{model_key}] {reason} — DOWN for {cooldown}s — {str(error)[:80]}"
         )
@@ -1304,7 +1319,8 @@ class ModelRouter:
                 elif prov == "openrouter":
                     result = self._openrouter_text(m["model_id"], prompt)
                 elif prov == "opencode":
-                    result = opencode.chat(self._key("OPENCODE_API_KEY"), m["plan"], m["model_id"], prompt)
+                    result = opencode.chat(self._key("OPENCODE_API_KEY"), m["plan"], m["model_id"], prompt,
+                                           effort=m["effort"])
                 elif prov == "ollama":
                     result = self._ollama_text(m["model_id"], prompt)
                 else:
@@ -1353,7 +1369,8 @@ class ModelRouter:
                 elif prov == "openrouter":
                     result = self._openrouter_vision(m["model_id"], prompt, images_b64)
                 elif prov == "opencode":
-                    result = opencode.chat(self._key("OPENCODE_API_KEY"), m["plan"], m["model_id"], prompt, images_b64)
+                    result = opencode.chat(self._key("OPENCODE_API_KEY"), m["plan"], m["model_id"], prompt, images_b64,
+                                           effort=m["effort"])
                 elif prov == "ollama":
                     result = self._ollama_vision(m["model_id"], prompt, images_b64)
                 else:
@@ -1416,7 +1433,7 @@ class ModelRouter:
             with self._lock:
                 self._state[model_key]["down_until"] = None
                 self._state[model_key]["fail_count"] = 0
-                self._save_state()
+                self._save_state(model_key)
             print(f"✓ Reset model: {model_key}")
         else:
             print(f"Unknown model key: {model_key}")

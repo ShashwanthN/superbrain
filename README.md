@@ -309,6 +309,7 @@ If you choose an OpenCode model for text or vision, it is tried first and the ch
 2. In the app, open **Settings → AI Providers**, select **OpenCode** and save the key.
 3. Under **OpenCode Models**, pick your plan: **Zen** (pay as you go) or **Go** (subscription).
 4. Choose a model for summaries and tags, one for images and video frames, or both.
+5. Optionally pick a **Thinking level** under a model. Only the levels that model supports are shown. **Auto** thinks as little as possible; higher levels are slower and cost more.
 
 OpenCode is billed, so nothing is sent to it until you choose a model. The model list refreshes every 6 hours; tap **Refresh** to update it now. If a chosen text model fails, your chosen image model writes the summary. After that, the other providers take over. The app shows the error under the model that failed.
 
@@ -738,7 +739,7 @@ All endpoints require the `X-API-Key` header with the Access Token.
 | `PUT`, `DELETE` | `/host/groups/{gid}` | Start or stop hosting a group (`?force=1` deletes without reaching other hosts) |
 | `POST` | `/library` | Save a group's post without running the AI |
 | `GET` | `/settings/opencode` | OpenCode models and current choice (`?plan=zen\|go`, `?refresh=true`) |
-| `PUT` | `/settings/opencode` | Choose the OpenCode plan, text model and vision model |
+| `PUT` | `/settings/opencode` | Choose the OpenCode plan, text and vision model, and their thinking levels (`text_effort`, `vision_effort`) |
 | `GET` | `/ping` | Connectivity check |
 | `GET` | `/health` | Health check with system info |
 

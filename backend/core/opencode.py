@@ -34,6 +34,8 @@ CATALOG_FILE  = CONFIG_DIR / "opencode_models.json"
 
 CATALOG_CACHE_HOURS = 6
 MAX_OUTPUT_TOKENS   = 4000  # these models reason first, and that counts towards the limit
+# (tokens, seconds) for a level the owner chose that thinks for longer
+THINKING_LIMITS     = {"medium": (8000, 150), "high": (16000, 240), "xhigh": (32000, 300), "max": (32000, 300)}
 USER_AGENT          = "SuperBrain/2.0 (+https://github.com/sidinsearch/superbrain)"
 
 PLANS: Dict[str, Dict[str, str]] = {
@@ -43,7 +45,8 @@ PLANS: Dict[str, Dict[str, str]] = {
 DEFAULT_PLAN = "zen"
 SLOTS = ("text", "vision")
 
-# Summaries don't need deep reasoning: use the first of these a model supports.
+# Summaries don't need deep reasoning: unless a level was chosen, use the first
+# of these a model supports.
 _EFFORT_PREFERENCE = ("low", "minimal", "none", "medium", "high", "xhigh", "max")
 
 # One ID per process; each process handles one analysis step. Go requires it.
@@ -81,23 +84,30 @@ def _write_json(path: Path, data: Dict[str, Any]):
 # ── Saved choice ──────────────────────────────────────────────────────────────
 
 def load_settings() -> Dict[str, Any]:
-    """Return {"plan": str, "models": {plan: {"text": id|None, "vision": id|None}}}."""
+    """
+    Return {"plan": str, "models": {plan: {"text": id|None, "vision": id|None}},
+    "effort": the same with the chosen thinking levels, None for automatic}.
+    """
     raw = _read_json(SETTINGS_FILE)
-    saved = raw.get("models") if isinstance(raw.get("models"), dict) else {}
-    models = {}
-    for plan in PLANS:
-        chosen = saved.get(plan) if isinstance(saved.get(plan), dict) else {}
-        models[plan] = {slot: chosen.get(slot) or None for slot in SLOTS}
+
+    def per_plan(name: str) -> Dict[str, Dict[str, Optional[str]]]:
+        saved = raw.get(name) if isinstance(raw.get(name), dict) else {}
+        chosen = {plan: saved.get(plan) if isinstance(saved.get(plan), dict) else {} for plan in PLANS}
+        return {plan: {slot: chosen[plan].get(slot) or None for slot in SLOTS} for plan in PLANS}
+
     plan = raw.get("plan")
-    return {"plan": plan if plan in PLANS else DEFAULT_PLAN, "models": models}
+    return {"plan": plan if plan in PLANS else DEFAULT_PLAN,
+            "models": per_plan("models"), "effort": per_plan("effort")}
 
 
-def save_settings(plan: str, text_model: Optional[str], vision_model: Optional[str]):
-    """Make `plan` active and store its models. The other plan's choice is kept."""
+def save_settings(plan: str, text_model: Optional[str], vision_model: Optional[str],
+                  text_effort: Optional[str] = None, vision_effort: Optional[str] = None):
+    """Make `plan` active and store its models and thinking levels. The other plan's choice is kept."""
     with _file_lock:
         settings = load_settings()
         settings["plan"] = plan
         settings["models"][plan] = {"text": text_model or None, "vision": vision_model or None}
+        settings["effort"][plan] = {"text": text_effort or None, "vision": vision_effort or None}
         _write_json(SETTINGS_FILE, settings)
 
 
@@ -215,8 +225,11 @@ def _cached_model(plan: str, model_id: str) -> Dict[str, Any]:
 # ── Chat ──────────────────────────────────────────────────────────────────────
 
 def chat(api_key: str, plan: str, model_id: str, prompt: str,
-         images_b64: Optional[List[str]] = None) -> str:
-    """Send one prompt, optionally with JPEG images, and return the reply text."""
+         images_b64: Optional[List[str]] = None, effort: Optional[str] = None) -> str:
+    """
+    Send one prompt, optionally with JPEG images, and return the reply text.
+    `effort` is a thinking level; None, or one the model lacks, picks a light one.
+    """
     content: Any = prompt
     if images_b64:
         content = [
@@ -227,10 +240,14 @@ def chat(api_key: str, plan: str, model_id: str, prompt: str,
 
     required = {"model": model_id, "messages": [{"role": "user", "content": content}]}
     model = _cached_model(plan, model_id)
-    options: Dict[str, Any] = {"max_tokens": MAX_OUTPUT_TOKENS}
+    supported = model.get("effort", [])
+    if effort not in supported:
+        effort = None
+    max_tokens, seconds = THINKING_LIMITS.get(effort, (MAX_OUTPUT_TOKENS, 120 if images_b64 else 90))
+    options: Dict[str, Any] = {"max_tokens": max_tokens}
     if model.get("temperature"):
         options["temperature"] = 0.7
-    effort = next((e for e in _EFFORT_PREFERENCE if e in model.get("effort", [])), None)
+    effort = effort or next((e for e in _EFFORT_PREFERENCE if e in supported), None)
     if effort:
         options["reasoning_effort"] = effort
 
@@ -238,8 +255,7 @@ def chat(api_key: str, plan: str, model_id: str, prompt: str,
 
     def post(body: Dict[str, Any]) -> requests.Response:
         try:
-            return requests.post(url, headers=_headers(api_key), json=body,
-                                 timeout=120 if images_b64 else 90)
+            return requests.post(url, headers=_headers(api_key), json=body, timeout=seconds)
         except requests.RequestException as e:
             raise OpenCodeError(f"Could not reach OpenCode: {type(e).__name__}") from e
 

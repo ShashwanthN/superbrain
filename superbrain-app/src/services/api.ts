@@ -783,17 +783,28 @@ class ApiService {
     return response.data;
   }
 
-  /** Choose the OpenCode plan and models. null leaves that task to the other providers. */
+  /**
+   * Choose the OpenCode plan, models and thinking levels. A null model leaves that
+   * task to the other providers, a null level is picked by the server.
+   */
   async setOpenCodeSettings(
     plan: OpenCodePlan,
     textModel: string | null,
-    visionModel: string | null
+    visionModel: string | null,
+    textEffort: string | null,
+    visionEffort: string | null
   ): Promise<void> {
     const headers = await this.getHeaders();
     const baseUrl = await this.getBaseUrl();
     await axios.put(
       `${baseUrl}/settings/opencode`,
-      { plan, text_model: textModel, vision_model: visionModel },
+      {
+        plan,
+        text_model: textModel,
+        vision_model: visionModel,
+        text_effort: textEffort,
+        vision_effort: visionEffort,
+      },
       { headers, timeout: OPENCODE_TIMEOUT }
     );
   }

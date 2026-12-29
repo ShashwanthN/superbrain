@@ -34,6 +34,23 @@ const SLOTS: { id: Slot; label: string; icon: 'document-text-outline' | 'image-o
   { id: 'vision', label: 'Images and video frames', icon: 'image-outline' },
 ];
 
+type Choice = { model: string | null; effort: string | null };
+
+const EFFORT_LABELS: Record<string, string> = {
+  none: 'Off',
+  minimal: 'Minimal',
+  low: 'Low',
+  medium: 'Medium',
+  high: 'High',
+  xhigh: 'Extra high',
+  max: 'Max',
+};
+
+const choiceOf = (settings: Settings, slot: Slot): Choice =>
+  slot === 'text'
+    ? { model: settings.text_model, effort: settings.text_effort ?? null }
+    : { model: settings.vision_model, effort: settings.vision_effort ?? null };
+
 const errorText = (error: any, fallback: string): string => {
   const detail = error?.response?.data?.detail;
   return typeof detail === 'string' ? detail : fallback;
@@ -75,10 +92,10 @@ const OpenCodeSettings: React.FC<Props> = ({ onMessage }) => {
     load();
   }, [load]);
 
-  const save = async (plan: OpenCodePlan, text: string | null, vision: string | null) => {
+  const save = async (plan: OpenCodePlan, text: Choice, vision: Choice) => {
     setBusy(true);
     try {
-      await apiService.setOpenCodeSettings(plan, text, vision);
+      await apiService.setOpenCodeSettings(plan, text.model, vision.model, text.effort, vision.effort);
       setSettings(await apiService.getOpenCodeSettings(plan));
       onMessage('OpenCode settings saved', 'success');
     } catch (error) {
@@ -93,7 +110,7 @@ const OpenCodeSettings: React.FC<Props> = ({ onMessage }) => {
     setBusy(true);
     try {
       const next = await apiService.getOpenCodeSettings(plan);
-      await save(plan, next.text_model, next.vision_model);
+      await save(plan, choiceOf(next, 'text'), choiceOf(next, 'vision'));
     } catch (error) {
       onMessage(errorText(error, 'Could not switch plan'), 'error');
       setBusy(false);
@@ -102,10 +119,20 @@ const OpenCodeSettings: React.FC<Props> = ({ onMessage }) => {
 
   const chooseModel = (modelId: string | null) => {
     if (!settings || !pickerSlot) return;
-    const text = pickerSlot === 'text' ? modelId : settings.text_model;
-    const vision = pickerSlot === 'vision' ? modelId : settings.vision_model;
+    const slot = pickerSlot;
     closePicker();
-    save(settings.plan, text, vision);
+    if (modelId === choiceOf(settings, slot).model) return;
+    // Models have different levels, so a new one starts on automatic
+    saveSlot(slot, { model: modelId, effort: null });
+  };
+
+  const saveSlot = (slot: Slot, choice: Choice) => {
+    if (!settings) return;
+    save(
+      settings.plan,
+      slot === 'text' ? choice : choiceOf(settings, 'text'),
+      slot === 'vision' ? choice : choiceOf(settings, 'vision')
+    );
   };
 
   const closePicker = () => {
@@ -140,7 +167,7 @@ const OpenCodeSettings: React.FC<Props> = ({ onMessage }) => {
     );
   }
 
-  const selectedFor = (slot: Slot) => (slot === 'text' ? settings.text_model : settings.vision_model);
+  const selectedFor = (slot: Slot) => choiceOf(settings, slot).model;
   const errorFor = (slot: Slot) => (slot === 'text' ? settings.text_error : settings.vision_error);
   const currentPick = pickerSlot ? selectedFor(pickerSlot) : null;
 
@@ -169,31 +196,62 @@ const OpenCodeSettings: React.FC<Props> = ({ onMessage }) => {
         const modelId = selectedFor(slot.id);
         const model = settings.models.find(m => m.id === modelId);
         const error = errorFor(slot.id);
+        const effort = choiceOf(settings, slot.id).effort;
+        const levels = model?.effort ?? [];
         return (
-          <TouchableOpacity
-            key={slot.id}
-            style={styles.slotRow}
-            onPress={() => setPickerSlot(slot.id)}
-            disabled={busy}
-            accessibilityRole="button"
-          >
-            <Ionicons name={slot.icon} size={20} color={colors.textMuted} />
-            <View style={styles.slotInfo}>
-              <Text style={styles.slotLabel}>{slot.label}</Text>
-              <Text style={styles.slotValue}>
-                {modelId ? model?.name || modelId : 'Off (other providers are used)'}
-              </Text>
-              {modelId && !model && <Text style={styles.errorText}>No longer available. Choose another.</Text>}
-              {modelId && error && (
-                <Text style={styles.errorText} numberOfLines={3}>
-                  Last attempt failed: {error}
+          <View key={slot.id} style={styles.slot}>
+            <TouchableOpacity
+              style={styles.slotRow}
+              onPress={() => setPickerSlot(slot.id)}
+              disabled={busy}
+              accessibilityRole="button"
+            >
+              <Ionicons name={slot.icon} size={20} color={colors.textMuted} />
+              <View style={styles.slotInfo}>
+                <Text style={styles.slotLabel}>{slot.label}</Text>
+                <Text style={styles.slotValue}>
+                  {modelId ? model?.name || modelId : 'Off (other providers are used)'}
                 </Text>
-              )}
-            </View>
-            <Ionicons name="chevron-forward" size={18} color={colors.textMuted} />
-          </TouchableOpacity>
+                {modelId && !model && <Text style={styles.errorText}>No longer available. Choose another.</Text>}
+                {modelId && error && (
+                  <Text style={styles.errorText} numberOfLines={3}>
+                    Last attempt failed: {error}
+                  </Text>
+                )}
+              </View>
+              <Ionicons name="chevron-forward" size={18} color={colors.textMuted} />
+            </TouchableOpacity>
+            {levels.length > 0 && (
+              <View style={styles.effort}>
+                <Text style={styles.slotLabel}>Thinking level</Text>
+                <View style={styles.effortRow}>
+                  {[null, ...levels].map(level => {
+                    const active = level === effort;
+                    const label = level === null ? 'Auto' : EFFORT_LABELS[level] ?? level;
+                    return (
+                      <TouchableOpacity
+                        key={level ?? 'auto'}
+                        style={[styles.effortChip, active && styles.planButtonActive]}
+                        onPress={() => !active && saveSlot(slot.id, { model: modelId, effort: level })}
+                        disabled={busy}
+                        accessibilityRole="button"
+                        accessibilityLabel={`${slot.label}, thinking level ${label}`}
+                        accessibilityState={{ selected: active }}
+                      >
+                        <Text style={[styles.effortText, active && styles.planTextActive]}>{label}</Text>
+                      </TouchableOpacity>
+                    );
+                  })}
+                </View>
+              </View>
+            )}
+          </View>
         );
       })}
+
+      <Text style={styles.note}>
+        Auto thinks as little as the model allows. Higher levels are slower and use more of your OpenCode plan or credits.
+      </Text>
 
       <View style={styles.footer}>
         <Text style={styles.footerText}>
@@ -313,8 +371,33 @@ const styles = StyleSheet.create({
     alignItems: 'center',
     gap: 12,
     paddingVertical: 14,
+  },
+  slot: {
     borderBottomWidth: 1,
     borderBottomColor: colors.border,
+  },
+  effort: {
+    paddingLeft: 32,
+    paddingBottom: 14,
+  },
+  effortRow: {
+    flexDirection: 'row',
+    flexWrap: 'wrap',
+    gap: 8,
+    marginTop: 4,
+  },
+  effortChip: {
+    minHeight: 36,
+    justifyContent: 'center',
+    paddingHorizontal: 12,
+    borderRadius: 18,
+    borderWidth: 1,
+    borderColor: colors.border,
+  },
+  effortText: {
+    fontSize: 13,
+    fontWeight: '600',
+    color: colors.textSecondary,
   },
   slotInfo: {
     flex: 1,

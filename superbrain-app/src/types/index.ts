@@ -54,6 +54,7 @@ export interface OpenCodeModel {
   input_price: number | null; // US dollars per 1M tokens
   output_price: number | null;
   trains_on_data: boolean;
+  effort?: string[]; // thinking levels it supports; older servers don't say
 }
 
 export interface OpenCodeSettings {
@@ -61,6 +62,8 @@ export interface OpenCodeSettings {
   plan: OpenCodePlan;
   text_model: string | null;
   vision_model: string | null;
+  text_effort?: string | null; // null: automatic
+  vision_effort?: string | null;
   text_error: string | null;
   vision_error: string | null;
   fetched_at: number; // epoch seconds

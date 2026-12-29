@@ -19,6 +19,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **Undo a Save**: The save panel can take back what it just saved. A link you already had stays in your library.
 - **Already-Saved Header**: `/analyze` says whether you already had the link (`X-SuperBrain-Already-Saved`).
 - **Analyze Without Waiting**: `/analyze` accepts `"wait": false` to queue a link and answer at once.
+- **Thinking Level**: Choose how long an OpenCode model thinks, separately for summaries and images, from the levels that model supports.
 
 ### Security
 - **Signed Group Records and Replies**: Group records and requests are Ed25519-signed and verified, and replies from group hosts are signed so another server taking over an old address can't pose as them. Strangers' large image uploads are refused before reading the body, and removing someone ends the group's invite links. After a security review: ended invites can't be used by posing as a new host, a host only has a say about the groups it hosts, and an invite link can't change a group's addresses without asking.
@@ -34,6 +35,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **Web Page IDs**: The app and server now give web pages the same ID, so they show up in collections. Existing collections are repaired after a sync.
 - **Refused Text Model (server)**: If OpenCode refuses the chosen text model, the chosen image model writes the summary. Before, such links were retried every hour without ever finishing.
 - **Late Group Summaries (server)**: A group post marked as failed gets its summary once your own save of the link has worked. The server also remembers where Instagram share links lead, and tries again after a minute when one can't be opened.
+- **Faster Analysis (server)**: Images, speech, music and text of an Instagram post are analysed at the same time, and music recognition stops after a minute. An analysis may take 20 minutes instead of 10, for slow downloads.
 - **Failure Reasons (server)**: The log says why a queued analysis failed, instead of always "Quota exhausted". A download that stops receiving data is given up after a minute.
 - **Re-analysis**: A failed re-analysis no longer loses the post. The old version stays until the new one is saved.
 - **Several Server Processes**: Only one process runs the queue, and another takes over if it dies. Processes no longer take over each other's analyses.

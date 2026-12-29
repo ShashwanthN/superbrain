@@ -204,6 +204,7 @@ if db.is_connected():
     if recovered > 0:
         logger.info(f"🔄 Recovered {recovered} interrupted items from previous session")
 
+ANALYSIS_LIMIT = 20 * 60  # seconds. Slow downloads and deep thinking take a while
 MAX_ATTEMPTS = 3  # total tries for a queued item before it is dropped
 
 _leader_lock = ProcessLock(lock_dir(db.db_path) / "leader.lock")
@@ -343,9 +344,9 @@ def process_next_queue_item(db):
             # Wait for completion
             with _stopped_if_cancelled(db, shortcode, claim, process):
                 try:
-                    process.wait(timeout=600)
+                    process.wait(timeout=ANALYSIS_LIMIT)
                 except subprocess.TimeoutExpired:
-                    logger.error(f"❌ [{shortcode}] Process timed out after 10 minutes. Killing...")
+                    logger.error(f"❌ [{shortcode}] Process timed out after {ANALYSIS_LIMIT // 60} minutes. Killing...")
                     process.kill()
                     process.wait()
 
@@ -771,18 +772,12 @@ async def _analyze_link(request: AnalyzeRequest, shortcode: str, content_type: s
                 for line in proc.stdout:
                     lines.append(line)
                     lc = line.strip()
-                    if "Step 4: Visual Analysis" in lc:
-                        logger.info(f"🎬 [{shortcode}] Phase 2: Visual analysis (AI processing)...")
-                    elif "Step 5: Audio Transcription" in lc or "Phase 2: Audio" in lc:
-                        logger.info(f"🎙️ [{shortcode}] Phase 3: Audio transcription (Whisper)...")
-                    elif "Phase 3: Light Tasks" in lc:
-                        logger.info(f"⚡ [{shortcode}] Phase 4: Music ID + Text (parallel)...")
+                    if "Step 4: Running Parallel Analysis" in lc:
+                        logger.info(f"⚡ [{shortcode}] Phase 2: Images, speech, music and text...")
                     elif "GENERATING COMPREHENSIVE SUMMARY" in lc:
-                        logger.info(f"🧠 [{shortcode}] Phase 5: Generating AI summary...")
+                        logger.info(f"🧠 [{shortcode}] Phase 3: Generating AI summary...")
                     elif "Saving to Database" in lc:
-                        logger.info(f"💾 [{shortcode}] Phase 6: Saving to database...")
-                    elif "Cleaned up temp folder" in lc:
-                        logger.info(f"🗑️ [{shortcode}] Phase 7: Cleanup complete")
+                        logger.info(f"💾 [{shortcode}] Phase 4: Saving to database...")
                 proc.wait()
             _unregister(shortcode, proc)
             with err:
@@ -792,10 +787,10 @@ async def _analyze_link(request: AnalyzeRequest, shortcode: str, content_type: s
         try:
             returncode, stdout, stderr = await asyncio.wait_for(
                 asyncio.to_thread(_run_subprocess),
-                timeout=600
+                timeout=ANALYSIS_LIMIT
             )
         except asyncio.TimeoutError:
-            logger.error(f"❌ [{shortcode}] Analysis reached 10-minute timeout. Forcing termination.")
+            logger.error(f"❌ [{shortcode}] Analysis reached {ANALYSIS_LIMIT // 60}-minute timeout. Forcing termination.")
             with _active_processes_lock:
                 proc = _active_processes.pop(shortcode, None)
             if proc:
@@ -807,7 +802,7 @@ async def _analyze_link(request: AnalyzeRequest, shortcode: str, content_type: s
             _release_failed(db, shortcode, claim)
             raise HTTPException(
                 status_code=504,
-                detail="Analysis timed out. The process took longer than the 10-minute allowed maximum."
+                detail=f"Analysis timed out. It took longer than {ANALYSIS_LIMIT // 60} minutes."
             )
         
         if stderr.strip():
@@ -2080,6 +2075,9 @@ class OpenCodeSettings(BaseModel):
     plan: str
     text_model: Optional[str] = None
     vision_model: Optional[str] = None
+    # Thinking levels; null picks a light one. Older apps don't send them.
+    text_effort: Optional[str] = None
+    vision_effort: Optional[str] = None
 
 class InstagramCredentials(BaseModel):
     username: Optional[str] = None
@@ -2261,11 +2259,13 @@ def get_opencode_settings(
         "plan": plan,
         "text_model": settings["models"][plan]["text"],
         "vision_model": settings["models"][plan]["vision"],
+        "text_effort": settings["effort"][plan]["text"],
+        "vision_effort": settings["effort"][plan]["vision"],
         "text_error": errors.get("text"),
         "vision_error": errors.get("vision"),
         "fetched_at": catalog["fetched_at"],
         "models": [
-            {k: v for k, v in m.items() if k not in ("temperature", "effort")}
+            {k: v for k, v in m.items() if k != "temperature"}
             for m in catalog["models"]
         ],
     }
@@ -2273,7 +2273,8 @@ def get_opencode_settings(
 @app.put("/settings/opencode")
 def set_opencode_settings(data: OpenCodeSettings, token: str = Depends(verify_token)):
     """
-    Choose the OpenCode plan and models. A null model leaves that task to the other providers.
+    Choose the OpenCode plan, models and thinking levels. A null model leaves that task to
+    the other providers. A level that isn't sent stays as it is while the model does.
     - Requires API authentication
     """
     from core import opencode
@@ -2294,8 +2295,19 @@ def set_opencode_settings(data: OpenCodeSettings, token: str = Depends(verify_to
     if data.vision_model and not models[data.vision_model]["vision"]:
         raise HTTPException(status_code=400, detail=f"{data.vision_model} can't read images")
 
-    router.set_opencode_models(plan, data.text_model, data.vision_model)
-    logger.info(f"🔀 OpenCode set to {plan}: text={data.text_model}, vision={data.vision_model}")
+    saved = opencode.load_settings()
+    effort = {}
+    for slot, model_id in (("text", data.text_model), ("vision", data.vision_model)):
+        level = getattr(data, f"{slot}_effort")
+        if f"{slot}_effort" not in data.model_fields_set and saved["models"][plan][slot] == model_id:
+            level = saved["effort"][plan][slot]
+        elif level and (not model_id or level not in models[model_id]["effort"]):
+            raise HTTPException(status_code=400, detail=f"{model_id} has no thinking level '{level}'")
+        effort[slot] = level
+
+    router.set_opencode_models(plan, data.text_model, data.vision_model, effort["text"], effort["vision"])
+    logger.info(f"🔀 OpenCode set to {plan}: text={data.text_model} ({effort['text'] or 'auto'}), "
+                f"vision={data.vision_model} ({effort['vision'] or 'auto'})")
     return {"success": True, "message": "OpenCode models updated"}
 
 @app.get("/settings/instagram")
