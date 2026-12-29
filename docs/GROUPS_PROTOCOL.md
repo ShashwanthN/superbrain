@@ -240,6 +240,8 @@ Any host may write a `summary`. To avoid double work, a server starts on a waiti
 - otherwise after 2 minutes, plus 3 minutes for each host before it when the hosts are sorted by `SHA-256(link_id + server ID)`, and only within its daily limit for other people's links (30 by default, 0 turns it off);
 - not while another host lists it in `working` (heard in the last 2 minutes).
 
+If the library gets a text for a link later, after a `failed` record too, the server still sends the `summary`.
+
 A server never uses its Instagram login for other people's links. Such posts stay out of its person's library. What the person edited is never sent, only what the AI wrote.
 
 ## 7. The person's own server

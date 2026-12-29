@@ -93,6 +93,13 @@ def _is_instagram_share(parsed) -> bool:
     return parsed.netloc in _INSTAGRAM_DOMAINS and bool(_INSTAGRAM_SHARE.fullmatch(parsed.path))
 
 
+def is_instagram_share(url: str) -> bool:
+    try:
+        return _is_instagram_share(urlparse(url))
+    except ValueError:
+        return False
+
+
 def _open_instagram_share(url: str) -> str | None:
     """The post's own address, or None if there is no such post. Raises _TryLater."""
     try:
@@ -345,6 +352,18 @@ def validate_link(url: str) -> dict:
         return result
 
     return _validate_webpage(url, parsed)
+
+
+def open_link(db, url: str) -> dict:
+    """validate_link, but Instagram is asked only once where a share link leads."""
+    url = url.strip()
+    if not is_instagram_share(url):
+        return validate_link(url)
+    post = db.opened_share(url)
+    found = validate_link(post or url)
+    if not post and found["valid"]:
+        db.remember_share(url, found["url"])
+    return found
 
 
 # Backward-compat shim for code that still calls is_valid_instagram_link()

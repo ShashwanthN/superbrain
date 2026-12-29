@@ -478,3 +478,13 @@ def test_steps_in_new_threads_share_one_library_connection(tmp_path, db):
         thread.join()
 
     assert len(opened) == 1
+
+
+def test_a_failed_link_of_others_never_gets_what_the_owners_login_saw(db, host, analyzer):
+    analyzer.outcome = "fail"
+    host.share(host.ravi, URL)
+    host.run()
+    db._conn.execute("DELETE FROM processing_queue")
+    save(db)  # with the owner's login
+    host.run()
+    assert len(host.written("failed")) == 1 and host.written("summary") == []

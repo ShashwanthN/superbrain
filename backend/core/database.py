@@ -163,6 +163,15 @@ class Database:
             self._conn.execute("UPDATE analyses SET ai_original = '' WHERE updated_at > analyzed_at")
             self._conn.commit()
 
+        # Where Instagram's share links lead, which only Instagram knows
+        self._conn.execute("""
+            CREATE TABLE IF NOT EXISTS share_links (
+                url  TEXT PRIMARY KEY,
+                post TEXT NOT NULL
+            )
+        """)
+        self._conn.commit()
+
         # Links the groups hosted here want analysed (groups/analysis.py)
         self._conn.executescript("""
             CREATE TABLE IF NOT EXISTS group_jobs (
@@ -988,6 +997,15 @@ class Database:
     # ------------------------------------------------------------------
     # Groups hosted here: links to analyse. These raise on database errors.
     # ------------------------------------------------------------------
+
+    def opened_share(self, url):
+        """The post a share link was found to lead to, or None if it was never opened."""
+        row = self._conn.execute("SELECT post FROM share_links WHERE url = ?", (url,)).fetchone()
+        return row["post"] if row else None
+
+    def remember_share(self, url, post):
+        with self._conn:
+            self._conn.execute("INSERT OR REPLACE INTO share_links VALUES (?, ?)", (url, post))
 
     def group_jobs(self):
         return [dict(r) for r in self._conn.execute("SELECT * FROM group_jobs ORDER BY gid, link_id")]

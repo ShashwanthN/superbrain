@@ -35,7 +35,7 @@ from core.database import DB_PATH, Database, get_db
 from core.thumbnails import make_thumbnail
 from core.process_lock import ProcessLock, lock_dir
 from core.token_file import read_token, write_token
-from core.link_checker import validate_link
+from core.link_checker import open_link, validate_link
 from core.url_guard import safe_get
 from groups import analysis as group_analysis
 from groups import records as group_records
@@ -613,7 +613,7 @@ async def analyze_instagram(request: AnalyzeRequest, response: Response,
     # Detect content type and extract primary key
     try:
         url_str = str(request.url)
-        validation = await asyncio.to_thread(validate_link, url_str)  # may open a short link
+        validation = await asyncio.to_thread(open_link, get_db(), url_str)  # may open a short link
         if validation.get('retry'):
             # The phone sends it again on a 503, and gives up on a 400
             raise HTTPException(status_code=503, detail=validation['error'], headers={"Retry-After": "60"})
@@ -2036,7 +2036,7 @@ async def add_to_library(request: LibraryRequest, token: str = Depends(verify_to
     """"Save to my brain": add a group's post without running the AI."""
     validation = None
     if len(request.url) <= 4096:
-        validation = await asyncio.to_thread(validate_link, request.url)
+        validation = await asyncio.to_thread(open_link, get_db(), request.url)
     if not validation or not validation['valid']:
         error = validation['error'] if validation else "URL is too long"
         raise HTTPException(status_code=400, detail=f"Invalid URL: {error}")

@@ -13,9 +13,9 @@ import logging
 import time
 from datetime import datetime
 
-from core.link_checker import validate_link
+from core.link_checker import open_link
 from core.thumbnails import make_thumbnail
-from groups import images, records
+from groups import images, links, records
 
 logger = logging.getLogger(__name__)
 
@@ -25,6 +25,7 @@ STEP = 180            # more, for each host before us
 WORKING_TTL = 120
 FAILURE_RETRY = 60 * 60
 MIN_WAIT_RETRY = 5 * 60     # the local queue looks at retries every 150 s
+OPEN_RETRY = 60             # after a short link could not be opened
 MAX_RETRY_AFTER = 86400
 PRIVATE_RETRY = 86400
 
@@ -57,6 +58,7 @@ class Analyser:
         self.store, self.config = hosting.store, hosting.config
         self.static_dir = static_dir
         self._db = None
+        self._offered = set()  # (group, link) sent by _send_finished
 
     @property
     def db(self):
@@ -75,6 +77,7 @@ class Analyser:
             self._advance(job)
         self.db.mark_anonymous_group_rows()
         self.db.drop_orphan_group_rows()
+        self._send_finished()
         self._take_new()
 
     def _persons(self, m) -> set:
@@ -107,14 +110,15 @@ class Analyser:
 
     def _identify(self, job, post):
         try:
-            result = validate_link(post["url"])  # opens short links
+            result = open_link(self.db, post["url"])
         except ValueError:
             result = {"valid": False}
         if result["valid"]:
             self.db.update_group_job(job["gid"], job["link_id"],
                                      shortcode=result["shortcode"], url=result["url"])
         elif result.get("retry"):
-            self._skip(job["gid"], job["link_id"], MIN_WAIT_RETRY)
+            logger.info("Can't open %s for a group now: %s", post["url"], result["error"])
+            self._skip(job["gid"], job["link_id"], OPEN_RETRY)
             self.db.remove_group_job(job["gid"], job["link_id"])
         else:
             self.db.update_group_job(job["gid"], job["link_id"], fail_reason="This link can't be analysed")
@@ -180,6 +184,34 @@ class Analyser:
             d["summary"] = d["summary"][:len(d["summary"]) * 9 // 10] or None
         self._write(gid, "summary", d)
         logger.info("Sent a summary of %s to a group", link)
+
+    def _send_finished(self):
+        """
+        Send what the library has by now for posts that failed or were put off:
+        the owner's own save of the link is tried again, and may work later.
+        """
+        taken = {(j["gid"], j["link_id"]) for j in self.db.group_jobs()} | self._offered
+        for gid in self.store.groups():
+            m = self.store.membership(gid)
+            if not m or m.deleted or not self._persons(m) or not self.hosting.ready(gid):
+                continue
+            for post in (p for status in ("failed", "waiting") for p, _, _ in self.store.posts(gid, status=status)):
+                link = post["link_id"]
+                if (gid, link) in taken:
+                    continue
+                shortcode = self._known_shortcode(post["url"])
+                content = shortcode and self.db.group_content(shortcode)
+                if content and (self._own(m, post) or not content["private"]):
+                    self._offered.add((gid, link))
+                    self._deliver(gid, link, content)
+
+    def _known_shortcode(self, url):
+        """The library's ID for a link, or None if that takes the network."""
+        url = self.db.opened_share(url) or url
+        try:
+            return None if links.is_short(url) else links.parse(url).link_id
+        except ValueError:
+            return None
 
     def _take_new(self):
         jobs = self.db.group_jobs()

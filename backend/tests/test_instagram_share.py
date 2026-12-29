@@ -101,8 +101,34 @@ def test_a_group_gets_its_summary_under_the_shared_link(instagram, db, host, ana
 
     instagram(302, f"/reel/{CODE}/")
     with host.store.write() as groups:
-        groups.execute("DELETE FROM skips")  # some minutes later
+        groups.execute("DELETE FROM skips")  # a minute later
     host.run()
     summary, = host.written("summary")
     assert summary["link_id"] == links.parse(SHARE).link_id
     assert analyzer.launches == [f"https://www.instagram.com/reel/{CODE}/"]
+
+
+def test_instagram_is_asked_once(instagram, client, db, host, analyzer):  # noqa: F811
+    asked = instagram(302, f"/reel/{CODE}/")
+    saves.save(db)
+    assert saves.post(client, SHARE).status_code == 200
+    instagram(OSError("no network"))
+    assert saves.post(client, SHARE).status_code == 200
+
+    host.share(host.asha, SHARE)
+    host.run()
+    assert len(asked) == 1 and analyzer.launches == []
+    assert host.written("summary")[0]["link_id"] == links.parse(SHARE).link_id
+
+
+def test_a_failed_share_gets_the_summary_once_the_library_has_it(instagram, client, db, host, analyzer):  # noqa: F811
+    instagram(302, f"/reel/{CODE}/")
+    analyzer.outcome = "fail"
+    host.share(host.asha, SHARE)
+    host.run()
+    assert len(host.written("failed")) == 1 and host.written("summary") == []
+
+    saves.save(db)  # the owner's own save worked later
+    host.run()
+    assert len(host.written("summary")) == 1
+    assert host.store.posts(host.group.id, status="ready") and len(analyzer.launches) == 1
