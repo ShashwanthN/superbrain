@@ -36,7 +36,7 @@
         <category android:name="android.intent.category.DEFAULT"/>
         <category android:name="android.intent.category.BROWSABLE"/>
         <data android:scheme="superbrain"/>
-        <data android:scheme="exp+superbrain-mobile"/>
+        <data android:scheme="exp+superbrain"/>
       </intent-filter>
       <!-- Direct Share: lets groups appear as their own targets in the share sheet -->
       <meta-data android:name="android.app.shortcuts" android:resource="@xml/share_targets"/>

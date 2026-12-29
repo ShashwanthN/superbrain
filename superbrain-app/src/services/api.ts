@@ -95,7 +95,7 @@ class ApiService {
   }
 
   public get currentApiUrl(): string {
-    return this.apiUrl || process.env.EXPO_PUBLIC_API_URL || 'http://localhost:8000';
+    return this.apiUrl || process.env.EXPO_PUBLIC_API_URL || 'http://localhost:5000';
   }
 
   async setApiToken(token: string) {

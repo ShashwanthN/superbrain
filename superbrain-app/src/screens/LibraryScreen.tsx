@@ -393,7 +393,7 @@ const LibraryScreen = () => {
       <View style={styles.header}>
         <Text style={styles.headerTitle}>Library</Text>
         <Text style={styles.headerSubtitle}>
-          {collections.length} collections
+          {collections.length} {collections.length === 1 ? 'collection' : 'collections'}
         </Text>
         {selectionMode && (
           <View style={styles.selectionButtonsContainer}>

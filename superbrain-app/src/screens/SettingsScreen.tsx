@@ -456,7 +456,7 @@ const SettingsScreen = () => {
             onChangeText={setServerUrl}
             autoCapitalize="none"
             autoCorrect={false}
-            placeholder="e.g., http://localhost:8000"
+            placeholder="e.g., http://localhost:5000"
             placeholderTextColor={colors.textMuted}
             editable={!saving}
           />
@@ -662,6 +662,9 @@ const SettingsScreen = () => {
               <Text style={styles.appInfoCreditLink}>sidinsearch</Text>
             </TouchableOpacity>
           </View>
+          <TouchableOpacity onPress={() => Linking.openURL('https://github.com/ShashwanthN/superbrain')}>
+            <Text style={styles.appInfoCreditLink}>Source code of this version (AGPL-3.0)</Text>
+          </TouchableOpacity>
         </View>
       </ScrollView>
 

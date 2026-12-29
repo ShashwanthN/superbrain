@@ -91,13 +91,16 @@ android {
 
     namespace 'com.superbrain.mobile'
     defaultConfig {
-        // -PappId=... -PappName=... builds a copy that installs next to the released app
-        applicationId findProperty('appId') ?: 'com.superbrain.mobile'
+        // -PappId=... -PappName=... builds a copy that installs next to this app
+        // com.superbrain.mobile is the original project's app
+        applicationId findProperty('appId') ?: 'com.superbrain.groups'
         manifestPlaceholders = [appName: findProperty('appName') ?: '@string/app_name']
         minSdkVersion rootProject.ext.minSdkVersion
         targetSdkVersion rootProject.ext.targetSdkVersion
-        versionCode 2
-        versionName "2.0.1"
+        versionCode 3
+        versionName "2.1.0"
+        // Ready-made libraries bring every processor type, whatever was asked for
+        ndk { abiFilters.addAll((findProperty('reactNativeArchitectures') ?: 'arm64-v8a').split(',') as List) }
 
         buildConfigField "String", "REACT_NATIVE_RELEASE_LEVEL", "\"${findProperty('reactNativeReleaseLevel') ?: 'stable'}\""
     }
