@@ -1079,6 +1079,20 @@ class ModelRouter:
         all_candidates = static_candidates + dynamic_candidates
         return sorted(all_candidates, key=self._effective_priority)
 
+    def _ranked_text_models(self) -> List[str]:
+        """
+        The text models, best first. If OpenCode refuses the chosen text model
+        (say, over a privacy setting), the chosen image model writes instead.
+        """
+        ranked = self._ranked_models("text")
+        text = self._dynamic_models.get(OPENCODE_KEYS["text"])
+        vision = self._dynamic_models.get(OPENCODE_KEYS["vision"])
+        if (text and vision and text["model_id"] != vision["model_id"]
+                and self._is_available(vision["key"])):
+            after = ranked.index(text["key"]) + 1 if text["key"] in ranked else 0
+            ranked.insert(after, vision["key"])
+        return ranked
+
     # ── State recording ────────────────────────────────────────────────────────
 
     def _record_success(self, model_key: str, elapsed: float):
@@ -1269,7 +1283,7 @@ class ModelRouter:
         Falls back through the ranked list until one succeeds.
         Raises RuntimeError if all fail.
         """
-        ranked = self._ranked_models("text")
+        ranked = self._ranked_text_models()
         if not ranked:
             raise RuntimeError(
                 "No text models available. Add API keys to backend/config/.api_keys"

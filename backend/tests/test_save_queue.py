@@ -351,6 +351,24 @@ def test_worker_never_leaves_output_in_a_pipe(db, monkeypatch):
     assert subprocess.PIPE not in (kwargs["stdout"], kwargs["stderr"])
 
 
+@pytest.mark.parametrize("returncode", [1, 2])
+def test_worker_logs_why_an_analysis_failed(db, monkeypatch, caplog, returncode):
+    db.add_to_queue(CODE, URL)
+
+    def run():
+        launches[0][1]["stdout"].write("Step 1\n  ⚠️  [opencode_text] error — 400 refused\nbye\n".encode())
+        if returncode == 2:
+            db.queue_for_retry(CODE, URL, "instagram", "ai_empty_response")
+
+    launches = fake_analysis(monkeypatch, returncode=returncode, on_run=run)
+    with caplog.at_level("INFO"):
+        api.process_next_queue_item(db)
+
+    assert "400 refused" in caplog.text
+    assert "Step 1" not in caplog.text
+    assert ("ai_empty_response" in caplog.text) == (returncode == 2)
+
+
 @pytest.mark.parametrize("failure", [
     {"returncode": 1}, {"returncode": -9}, {"timeout": True}, {"returncode": 2},
 ])

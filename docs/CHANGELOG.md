@@ -32,6 +32,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **Background Sending (app)**: Links are sent by native Android code, so they arrive even if the app is closed or was offline.
 - **Share Panel**: It always opens the link that was just shared. Before, it could show and save the previous one.
 - **Web Page IDs**: The app and server now give web pages the same ID, so they show up in collections. Existing collections are repaired after a sync.
+- **Refused Text Model (server)**: If OpenCode refuses the chosen text model, the chosen image model writes the summary. Before, such links were retried every hour without ever finishing.
+- **Failure Reasons (server)**: The log says why a queued analysis failed, instead of always "Quota exhausted". A download that stops receiving data is given up after a minute.
 - **Re-analysis**: A failed re-analysis no longer loses the post. The old version stays until the new one is saved.
 - **Several Server Processes**: Only one process runs the queue, and another takes over if it dies. Processes no longer take over each other's analyses.
 - **Access Token Reset**: A reset now applies to every server process at once.

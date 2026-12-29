@@ -56,10 +56,17 @@ class Analyser:
         self.hosting = hosting
         self.store, self.config = hosting.store, hosting.config
         self.static_dir = static_dir
+        self._db = None
 
     @property
     def db(self):
-        return self.hosting.library
+        """
+        One connection for all steps: each step runs in a new thread, which
+        would open its own. Two steps never run at the same time.
+        """
+        if self._db is None or not self._db.is_connected():
+            self._db = self.hosting.library
+        return self._db
 
     def step(self):
         if not self.store.groups() and not self.db.group_jobs():

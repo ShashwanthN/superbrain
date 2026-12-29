@@ -9,6 +9,7 @@ Session file : backend/.instaloader_session  (gitignored)
 
 import os
 import re
+import socket
 import sys
 import pathlib
 import contextlib
@@ -45,6 +46,8 @@ TEMP_DIR        = BACKEND_DIR / "temp"
 IL_SESSION_FILE = BACKEND_DIR / ".instaloader_session"
 API_KEYS_FILE   = BACKEND_DIR / "config" / ".api_keys"
 LEGACY_API_KEYS_FILE = BACKEND_DIR / ".api_keys"
+
+STALL_TIMEOUT = 60  # seconds without any data before a download is given up
 
 
 # ── Credential loader ─────────────────────────────────────────────────────────
@@ -149,7 +152,9 @@ def _download_via_instaloader(url: str, anonymous: bool = False) -> str | None:
             "Chrome/120.0.0.0 Safari/537.36"
         ),
         max_connection_attempts=3,
+        request_timeout=STALL_TIMEOUT,
     )
+    socket.setdefaulttimeout(STALL_TIMEOUT)  # urlretrieve has no timeout of its own
 
     # Load saved instaloader session if one exists (set up by instagram_login.py)
     username = "" if anonymous else _load_credentials()[0]

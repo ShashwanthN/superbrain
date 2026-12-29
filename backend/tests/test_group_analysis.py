@@ -9,6 +9,7 @@ import io
 import json
 import sqlite3
 import sys
+import threading
 from pathlib import Path
 
 import pytest
@@ -464,3 +465,16 @@ def test_import_keeps_what_is_known_about_edits(client, db):
 
     assert db.check_cache("plain")["title"] == "mine" and db.ai_content("plain")["title"] == "a"
     assert db.ai_content("edited") is None and db.get_total_count() == 2
+
+
+def test_steps_in_new_threads_share_one_library_connection(tmp_path, db):
+    host = Host(tmp_path, db)
+    opened = []
+    host.hosting._database = lambda: opened.append(1) or db
+
+    for _ in range(3):
+        thread = threading.Thread(target=host.analyser.step)
+        thread.start()
+        thread.join()
+
+    assert len(opened) == 1

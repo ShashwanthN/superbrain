@@ -154,6 +154,7 @@ Be specific, concise, and actionable. Focus on useful information."""
         return summary
 
     except Exception as e:
+        print(f"❌ No summary: {e}")
         return f"Error generating summary: {e}\n\nRaw data available in individual analysis sections above."
 
 def _parse_field(text: str, emoji: str, label: str) -> str:
@@ -343,7 +344,9 @@ def run_analysis_task(task_name, script_name, file_path, task_type="light"):
     if success:
         print(f"  ✓ Completed {task_name}: {Path(file_path).name} ({elapsed:.1f}s)")
     else:
-        print(f"  ✗ Failed {task_name}: {Path(file_path).name}")
+        # The scripts print what went wrong, a crash goes to stderr
+        why = (stderr.strip() or stdout.strip() or "no output").splitlines()[-1].strip()
+        print(f"  ✗ Failed {task_name}: {Path(file_path).name} — {why[:200]}")
     
     return result
 

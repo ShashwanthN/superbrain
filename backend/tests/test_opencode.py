@@ -197,6 +197,26 @@ def test_failure_falls_back_and_is_reported(router, server):
     assert router.generate_text("hi") == "hello"
 
 
+def test_image_model_writes_when_the_text_model_is_refused(router, server):
+    router.set_opencode_models("go", "trainer", "small")
+    refused = failure(400, "Every provider serving this model trains on request data.")
+    server.replies = [refused, refused]  # with and without options
+    assert router.generate_text("hi") == "hello"
+    assert [body["model"] for _, _, body in server.posts] == ["trainer", "trainer", "small"]
+    assert "trains on request data" in router.get_opencode_errors()["text"]
+
+    # While the text model cools down, the image model is asked straight away
+    assert router.generate_text("hi") == "hello"
+    assert server.posts[-1][2]["model"] == "small"
+    assert len(server.posts) == 4
+
+
+def test_image_model_does_not_write_without_a_chosen_text_model(router, server):
+    router.set_opencode_models("zen", None, "small")
+    assert router.generate_text("hi") == "from ollama"
+    assert server.posts == []
+
+
 def test_empty_reply_counts_as_failure(router, server):
     router.set_opencode_models("zen", "small", None)
     server.replies = [reply(None)]

@@ -310,9 +310,10 @@ If you choose an OpenCode model for text or vision, it is tried first and the ch
 3. Under **OpenCode Models**, pick your plan: **Zen** (pay as you go) or **Go** (subscription).
 4. Choose a model for summaries and tags, one for images and video frames, or both.
 
-OpenCode is billed, so nothing is sent to it until you choose a model. The model list refreshes every 6 hours; tap **Refresh** to update it now. If a chosen model fails, the other providers take over and the app shows the error under that model.
+OpenCode is billed, so nothing is sent to it until you choose a model. The model list refreshes every 6 hours; tap **Refresh** to update it now. If a chosen text model fails, your chosen image model writes the summary. After that, the other providers take over. The app shows the error under the model that failed.
 
 - Zen's free models don't appear in the list, because OpenCode only serves them to its own client.
+- Models that train on your data are refused unless you allow them in your OpenCode privacy settings. The app marks these models.
 - OpenCode [describes Go](https://opencode.ai/docs/go) as being for coding agents and monitors its traffic for abuse. SuperBrain isn't a coding agent, so Zen is the safer choice.
 
 ---

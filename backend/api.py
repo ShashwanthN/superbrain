@@ -296,6 +296,13 @@ def _reschedule_or_drop(db, shortcode: str, url: str, claim: str):
         _release_failed(db, shortcode, claim)
 
 
+def _what_went_wrong(output: str) -> str:
+    """The lines of main.py's output that say why an analysis failed."""
+    lines = [line.strip()[:300] for line in output.splitlines() if line.strip()]
+    marked = [line for line in lines if any(mark in line for mark in "⚠✗❌⏰")]
+    return "\n".join((marked or lines)[-12:])
+
+
 def process_next_queue_item(db):
     """Claim the first queued item, if there is a free slot, and analyze it."""
     item = db.next_queued()  # personal saves first
@@ -318,14 +325,14 @@ def process_next_queue_item(db):
     # Run analysis
     try:
         # Nothing reads a pipe while we wait, and a full pipe would hang the
-        # child: discard stdout and spool stderr to a file.
-        with tempfile.TemporaryFile() as err:
+        # child: spool its output to a file.
+        with tempfile.TemporaryFile() as out:
             process = subprocess.Popen(
                 [sys.executable, "main.py", url],
                 cwd=Path(__file__).parent,
                 stdin=subprocess.PIPE,
-                stdout=subprocess.DEVNULL,
-                stderr=err,
+                stdout=out,
+                stderr=subprocess.STDOUT,
                 env=_analysis_env(claim, force, anonymous),
             )
 
@@ -345,8 +352,8 @@ def process_next_queue_item(db):
             # delete_post takes the entry out before killing the process
             deleted = not _unregister(shortcode, process)
 
-            err.seek(max(0, err.seek(0, os.SEEK_END) - 1000))
-            stderr_tail = err.read().decode('utf-8', errors='replace').strip()
+            out.seek(max(0, out.seek(0, os.SEEK_END) - 50_000))
+            why = _what_went_wrong(out.read().decode('utf-8', errors='replace'))
 
         row = db.get_queue_item(shortcode)
         if deleted or row is None or row['claim'] != claim:
@@ -359,9 +366,9 @@ def process_next_queue_item(db):
             # main.py queued this item for retry — keep the row, unless only a
             # group wants it: then another host may manage
             if not _fail_group_only(db, shortcode, claim):
-                logger.info(f"⏰ [{shortcode}] Quota exhausted — moved to retry queue")
+                logger.info(f"⏰ [{shortcode}] Will be tried again ({row['reason']}):\n{why}")
         else:
-            logger.error(f"❌ Queue item failed (rc={process.returncode}): {shortcode}\n{stderr_tail}")
+            logger.error(f"❌ Queue item failed (rc={process.returncode}): {shortcode}\n{why}")
             _reschedule_or_drop(db, shortcode, url, claim)
 
     except Exception as e:
