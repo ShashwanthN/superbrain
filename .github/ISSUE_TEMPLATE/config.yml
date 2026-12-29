@@ -1,0 +1,8 @@
+blank_issues_enabled: false
+contact_links:
+  - name: Security vulnerability report
+    url: https://github.com/ShashwanthN/superbrain/security/advisories/new
+    about: Report security issues privately instead of opening a public issue.
+  - name: Upstream project (sidinsearch/superbrain)
+    url: https://github.com/sidinsearch/superbrain
+    about: Use upstream for issues specific to upstream SuperBrain or its npm package.

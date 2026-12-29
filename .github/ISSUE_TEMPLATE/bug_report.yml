@@ -1,0 +1,70 @@
+name: Bug report
+description: Report a bug in the SuperBrain app, server, or launcher.
+labels: ["bug"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Thanks for reporting a bug.
+
+        **Before posting, remove your Access Token, API keys, private or tunnel server addresses, personal links, and group invite codes.**
+
+        To report a security vulnerability privately, use [Security Advisories](https://github.com/ShashwanthN/superbrain/security/advisories/new) instead of opening a public issue.
+
+  - type: input
+    id: app_version
+    attributes:
+      label: App version
+      description: Version shown in the app or the APK release tag you installed.
+      placeholder: "2.1.0"
+    validations:
+      required: true
+
+  - type: input
+    id: server_version
+    attributes:
+      label: Server version or image tag
+      description: Release tag, commit, or Docker image tag running on your server.
+      placeholder: "ghcr.io/shashwanthn/superbrain-server:2.1.0"
+    validations:
+      required: true
+
+  - type: dropdown
+    id: server_setup
+    attributes:
+      label: How the server runs
+      options:
+        - Docker image (ghcr.io/shashwanthn/superbrain-server)
+        - Docker Compose from source
+        - Python / start.py from source
+        - Launcher (superbrain-cli from source)
+        - Other
+    validations:
+      required: true
+
+  - type: textarea
+    id: steps
+    attributes:
+      label: Steps to reproduce
+      description: List the steps needed to hit the bug.
+      placeholder: |
+        1. Share a link from ...
+        2. Open ...
+        3. See error
+    validations:
+      required: true
+
+  - type: textarea
+    id: what_happened
+    attributes:
+      label: What happened
+      description: Describe what actually happened and what you expected instead.
+    validations:
+      required: true
+
+  - type: textarea
+    id: logs
+    attributes:
+      label: Logs
+      description: Paste relevant server or app logs. Remove your Access Token, API keys, and server addresses first.
+      render: shell

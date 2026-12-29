@@ -1,0 +1,151 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  server:
+    name: Server tests
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v7
+
+      - name: Set up Python 3.12
+        uses: actions/setup-python@v7
+        with:
+          python-version: '3.12'
+          cache: pip
+          cache-dependency-path: backend/requirements.txt
+
+      - name: Install dependencies
+        run: |
+          python -m pip install --upgrade pip
+          pip install -r backend/requirements.txt pytest
+
+      - name: Run pytest (one process per file)
+        shell: bash
+        run: |
+          set -euo pipefail
+          failed=0
+          for f in backend/tests/test_*.py; do
+            name="$(basename "$f")"
+            echo "::group::$f"
+            set +e
+            (cd backend && python -m pytest "tests/$name" -q)
+            rc=$?
+            set -e
+            echo "::endgroup::"
+            if [ "$rc" -eq 5 ] && [ "$name" = "test_db.py" ]; then
+              echo "Allowing pytest exit code 5 (no tests collected) for $f"
+            elif [ "$rc" -ne 0 ]; then
+              echo "::error::$f failed with exit code $rc"
+              failed=1
+            fi
+          done
+          exit "$failed"
+
+  app:
+    name: App typecheck and link IDs
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v7
+
+      - name: Set up Node.js 22
+        uses: actions/setup-node@v7
+        with:
+          node-version: '22'
+          cache: npm
+          cache-dependency-path: superbrain-app/package-lock.json
+
+      - name: Install JS dependencies
+        working-directory: superbrain-app
+        run: npm ci
+
+      - name: Type check
+        working-directory: superbrain-app
+        run: npx tsc --noEmit
+
+      - name: Check shared link ID vectors
+        working-directory: superbrain-app
+        run: node scripts/check-link-ids.mjs
+
+  android:
+    name: Android unit tests
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v7
+
+      - name: Set up Java 17
+        uses: actions/setup-java@v6
+        with:
+          distribution: temurin
+          java-version: '17'
+
+      - name: Set up Node.js 22
+        uses: actions/setup-node@v7
+        with:
+          node-version: '22'
+          cache: npm
+          cache-dependency-path: superbrain-app/package-lock.json
+
+      - name: Install JS dependencies
+        working-directory: superbrain-app
+        run: npm ci
+
+      - name: Set Android SDK local.properties
+        run: echo "sdk.dir=$ANDROID_HOME" > superbrain-app/android/local.properties
+
+      - name: Cache Gradle packages
+        uses: actions/cache@v6
+        with:
+          path: |
+            ~/.gradle/caches
+            ~/.gradle/wrapper
+          key: gradle-${{ runner.os }}-${{ hashFiles('superbrain-app/package-lock.json', 'superbrain-app/android/**/*.gradle*', 'superbrain-app/android/gradle.properties', 'superbrain-app/android/gradle/wrapper/gradle-wrapper.properties') }}
+          restore-keys: |
+            gradle-${{ runner.os }}-
+
+      - name: Make gradlew executable
+        run: chmod +x superbrain-app/android/gradlew
+
+      # :app:assembleDebug is skipped here because native module builds make it
+      # slow and heavy on CI runners; :app:testDebugUnitTest compiles Kotlin/Java
+      # and resources and runs the JVM tests, and release.yml runs assembleRelease.
+      - name: Run Android unit tests
+        working-directory: superbrain-app/android
+        run: ./gradlew :app:testDebugUnitTest -PreactNativeArchitectures=x86_64 --no-daemon --stacktrace
+
+  launcher:
+    name: Launcher build and syntax check
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v7
+
+      - name: Set up Node.js 22
+        uses: actions/setup-node@v7
+        with:
+          node-version: '22'
+
+      - name: Build payload
+        working-directory: superbrain-cli
+        run: npm run build
+
+      - name: Syntax check scripts
+        working-directory: superbrain-cli
+        run: |
+          node --check bin/superbrain.js
+          node --check scripts/build.js
