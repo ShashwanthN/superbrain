@@ -1222,7 +1222,7 @@ class ModelRouter:
             OPENROUTER_CHAT_COMPLETIONS_URL,
             headers={
                 "Authorization": f"Bearer {self._key('OPENROUTER_API_KEY')}",
-                "HTTP-Referer": "https://github.com/superbrain",
+                "HTTP-Referer": "https://github.com/ShashwanthN/superbrain",
                 "X-Title": "SuperBrain",
                 "Content-Type": "application/json",
             },
@@ -1253,7 +1253,7 @@ class ModelRouter:
             OPENROUTER_CHAT_COMPLETIONS_URL,
             headers={
                 "Authorization": f"Bearer {self._key('OPENROUTER_API_KEY')}",
-                "HTTP-Referer": "https://github.com/superbrain",
+                "HTTP-Referer": "https://github.com/ShashwanthN/superbrain",
                 "X-Title": "SuperBrain",
                 "Content-Type": "application/json",
             },

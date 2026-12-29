@@ -59,6 +59,8 @@ def banner():
 {RESET}"""
     credit = (f"    {DIM}made with {RESET}{MAG}❤{RESET}{DIM}  by "
               f"{link('https://github.com/sidinsearch', f'{BOLD}sidinsearch{RESET}{DIM}')}"
+              f"{DIM}  fork: "
+              f"{link('https://github.com/ShashwanthN/superbrain', f'{BOLD}github.com/ShashwanthN/superbrain{RESET}{DIM}')}"
               f"{RESET}\n")
     print(art + credit)
 

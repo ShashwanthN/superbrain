@@ -1,5 +1,6 @@
 const fs = require('fs');
 const path = require('path');
+const { execFileSync } = require('child_process');
 
 const BACKEND_DIR = path.resolve(__dirname, '../../backend');
 const PAYLOAD_DIR = path.resolve(__dirname, '../payload');
@@ -13,8 +14,15 @@ const EXCLUDED_BASENAMES = new Set([
   'superbrain.db',
   'superbrain.db-shm',
   'superbrain.db-wal',
+  'groups.db',
+  'groups.db-shm',
+  'groups.db-wal',
+  'groups-locks',
+  'superbrain-locks',
   'token.txt',
   '.api_keys',
+  '.instaloader_session',
+  '.instagram_session.json',
   'localtunnel.log',
   'localtunnel_enabled.txt',
   'error_log_utf8.txt',
@@ -36,10 +44,28 @@ const EXCLUDED_PATHS = new Set([
   'config/localtunnel.log',
   'config/opencode_settings.json',
   'config/opencode_models.json',
+  'config/server.key',
+  'config/public_address',
   'static/uploads',
   'tests',
   'test_backend.py',
 ]);
+
+// Files under static/ that git tracks. Everything else under static/ is
+// runtime data (thumbnails and other generated files) and is left out.
+let TRACKED_STATIC = new Set(['static/favicon.ico']);
+try {
+  const tracked = execFileSync('git', ['ls-files', '--', 'static'], {
+    cwd: BACKEND_DIR,
+    encoding: 'utf-8',
+    stdio: ['ignore', 'pipe', 'ignore'],
+  });
+  TRACKED_STATIC = new Set(
+    tracked.split('\n').map((line) => line.trim()).filter(Boolean)
+  );
+} catch (e) {
+  // Not a git checkout; use the fallback above.
+}
 
 function toRelative(src) {
   const rel = path.relative(BACKEND_DIR, src).replace(/\\/g, '/');
@@ -59,6 +85,10 @@ function isExcluded(src) {
     if (rel === excluded || rel.startsWith(`${excluded}/`)) {
       return true;
     }
+  }
+
+  if (rel.startsWith('static/') && !TRACKED_STATIC.has(rel)) {
+    return true;
   }
 
   return false;

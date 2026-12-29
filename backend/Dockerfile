@@ -2,7 +2,7 @@
 # Multi-stage build for optimized image size
 # ────────────────────────────────────────────────────────────────────────────────
 
-ARG PYTHON=3.11
+ARG PYTHON=3.12
 FROM python:${PYTHON}-slim AS builder
 
 WORKDIR /app
@@ -25,9 +25,10 @@ RUN pip install --no-cache-dir --prefix=/install -r requirements.txt
 
 FROM python:${PYTHON}-slim
 
-LABEL maintainer="SuperBrain <sidinsearch@gmail.com>"
+LABEL org.opencontainers.image.source="https://github.com/ShashwanthN/superbrain"
+LABEL org.opencontainers.image.licenses="AGPL-3.0-only"
 LABEL description="SuperBrain API - AI-powered content analysis and archival"
-LABEL version="1.0.0"
+LABEL version="2.1.0"
 
 WORKDIR /app
 
@@ -47,6 +48,8 @@ COPY --from=builder /install /usr/local
 ENV PYTHONUNBUFFERED=1 \
     PYTHONDONTWRITEBYTECODE=1 \
     ENVIRONMENT=production \
+    DATABASE_PATH=/app/data/superbrain.db \
+    TOKEN_FILE=/app/config/token.txt \
     WORKERS=2
 
 # ──── Copy application code ────
@@ -54,7 +57,8 @@ COPY . .
 
 # ──── Create necessary directories with proper permissions ────
 RUN mkdir -p temp config static logs data && \
-    chown -R 1000:1000 temp config static logs data
+    chown -R 1000:1000 temp config static logs data && \
+    ln -s /app/config/.instaloader_session .instaloader_session
 
 # ──── Health check ────
 HEALTHCHECK --interval=30s --timeout=10s --start-period=40s --retries=3 \

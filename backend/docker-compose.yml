@@ -31,6 +31,7 @@ services:
       # Database
       DATABASE_PATH: /app/data/superbrain.db
       DATABASE_TIMEOUT: 30
+      TOKEN_FILE: /app/config/token.txt
       
       # API Keys (load from .env file)
       GROQ_API_KEY: ${GROQ_API_KEY}
@@ -72,7 +73,7 @@ services:
     
     # ──── Health Check ────
     healthcheck:
-      test: ["CMD", "curl", "-f", "http://localhost:5000/health"]
+      test: ["CMD", "curl", "-f", "http://localhost:5000/ping"]
       interval: 30s
       timeout: 10s
       retries: 3

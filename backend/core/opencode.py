@@ -36,7 +36,7 @@ CATALOG_CACHE_HOURS = 6
 MAX_OUTPUT_TOKENS   = 4000  # these models reason first, and that counts towards the limit
 # (tokens, seconds) for a level the owner chose that thinks for longer
 THINKING_LIMITS     = {"medium": (8000, 150), "high": (16000, 240), "xhigh": (32000, 300), "max": (32000, 300)}
-USER_AGENT          = "SuperBrain/2.0 (+https://github.com/sidinsearch/superbrain)"
+USER_AGENT          = "SuperBrain/2.1 (+https://github.com/ShashwanthN/superbrain)"
 
 PLANS: Dict[str, Dict[str, str]] = {
     "zen": {"name": "Zen", "base_url": "https://opencode.ai/inference"},

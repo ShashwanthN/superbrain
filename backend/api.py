@@ -148,6 +148,12 @@ async def add_security_headers(request: Request, call_next):
     response.headers["X-Frame-Options"] = "DENY"
     response.headers["X-XSS-Protection"] = "1; mode=block"
     response.headers["Referrer-Policy"] = "strict-origin-when-cross-origin"
+    if request.url.path in ("/docs", "/redoc"):  # FastAPI's pages load their code from there
+        response.headers["Content-Security-Policy"] = (
+            "default-src 'self'; script-src 'self' 'unsafe-inline' https://cdn.jsdelivr.net; "
+            "style-src 'self' 'unsafe-inline' https://cdn.jsdelivr.net https://fonts.googleapis.com; "
+            "font-src https://fonts.gstatic.com; img-src 'self' data: https://fastapi.tiangolo.com "
+            "https://cdn.redoc.ly; worker-src blob:")
     # CSP - adjust based on your needs
     # The invite page brings a stricter one
     response.headers.setdefault("Content-Security-Policy", "default-src 'self'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'")
@@ -1181,7 +1187,7 @@ async def status():
     """
     return {
         "status": "online",
-        "version": "2.0.0",
+        "version": "2.1.0",
         "message": "Server is running. Configure app with server URL and Access Token from token.txt."
     }
 
@@ -1255,7 +1261,7 @@ async def connect_info(request: Request):
 
     info = {
         "url": base_url,
-        "version": "2.0.0",
+        "version": "2.1.0",
         "name": "SuperBrain"
     }
 
